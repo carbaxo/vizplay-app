@@ -86,10 +86,14 @@ abstract class Capturas {
     }
 
     /** Deja pasar tiempo de verdad (red) y de animaciones a la vez. */
-    protected fun espera(ms: Int) = repeat(ms / 16) {
-        Thread.sleep(16)
+    protected fun espera(ms: Int) = repeat(ms / 16) { i ->
+        Thread.sleep(8)
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+        // Aquí nadie repinta la ventana, y Compose coloca lo nuevo al pintar: sin esto,
+        // las pantallas recién abiertas no existen para el foco ni piden sus imágenes
+        if (i % 5 == 0) a.window.decorView.draw(Canvas(lienzo))
     }
+    private val lienzo by lazy { Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888) }
 
     protected fun traza(t: String) =
         println("RealImageLoader ${javaClass.simpleName} ${System.currentTimeMillis() % 1000000} $t")
@@ -98,8 +102,7 @@ abstract class Capturas {
         traza("FOTO $nombre")
         val v = a.window.decorView
         val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
-        // Las imágenes no se piden hasta que se pinta: una pasada para pedirlas y otra ya con ellas
-        v.draw(Canvas(b)); espera(900); v.draw(Canvas(b))
+        v.draw(Canvas(b))
         val f = File("build/capturas/$nombre.jpg").apply { parentFile!!.mkdirs() }
         f.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 80, it) }
     }
