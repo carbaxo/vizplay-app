@@ -219,7 +219,9 @@ object Search {
     fun quality(name: String): String {
         val n = name.lowercase()
         return when {
-            Regex("\\b(4k|2160\\s?p?x?|uhd)\\b").containsMatchIn(n) || n.contains("3840x2160") -> "4K"
+            // «1080p.UHD.BluRay» es un 1080p sacado de un disco 4K, no un 4K
+            Regex("\\b(4k|2160\\s?p?x?)\\b").containsMatchIn(n) || n.contains("3840x2160") ||
+                (Regex("\\buhd\\b").containsMatchIn(n) && !Regex("\\b(1080|720)\\s?p").containsMatchIn(n)) -> "4K"
             Regex("\\b1080\\s?(p|px)?\\b").containsMatchIn(n) || n.contains("1920x1080") ||
                 Regex("\\b(fhd|fullhd|full hd)\\b").containsMatchIn(n) -> "1080p"
             Regex("\\b720\\s?(p|px)?\\b").containsMatchIn(n) || n.contains("1280x720") ||

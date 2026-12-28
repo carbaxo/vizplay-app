@@ -67,6 +67,8 @@ class Calidad(unittest.TestCase):
         self.assertEqual(S.quality("Pelicula [MicroHD][1080 px]"), "1080p")
         self.assertEqual(S.quality("serie 1920x1080 x264"), "1080p")
         self.assertEqual(S.quality("Peli.2160p.HDR"), "4K")
+        self.assertEqual(S.quality("Peli.IMAX.1080p.UHD.BluRay.mkv"), "1080p")
+        self.assertEqual(S.quality("Peli.UHD.BluRay.mkv"), "4K")
         self.assertEqual(S.quality("cap.HDTV.avi"), "720p")
         self.assertEqual(S.quality("algo raro"), "Unknown")
 

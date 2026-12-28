@@ -184,7 +184,9 @@ def quality(name: str) -> str:
     ("[MicroHD][1080 px]", "1920x1080"). Lo que no se identifica queda como
     Unknown y sale en el chip "Otras": nunca se esconde."""
     n = name.lower()
-    if re.search(r"\b(4k|2160\s?p?x?|uhd)\b", n) or "3840x2160" in n:
+    # «1080p.UHD.BluRay» es un 1080p sacado de un disco 4K, no un 4K
+    if re.search(r"\b(4k|2160\s?p?x?)\b", n) or "3840x2160" in n \
+            or (re.search(r"\buhd\b", n) and not re.search(r"\b(1080|720)\s?p", n)):
         return "4K"
     if re.search(r"\b1080\s?(p|px)?\b", n) or "1920x1080" in n or re.search(r"\b(fhd|fullhd|full hd)\b", n):
         return "1080p"

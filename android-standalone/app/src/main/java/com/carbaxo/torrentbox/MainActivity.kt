@@ -70,7 +70,10 @@ private fun onMain(block: () -> Unit) = mainHandler.post(block)
 /** El aspecto de la app, también para lo que se pinta encima del reproductor. */
 @Composable
 fun VizTheme(content: @Composable () -> Unit) =
-    MaterialTheme(colorScheme = vizColorScheme(), typography = vizTypography(Tv.isTv), content = content)
+    MaterialTheme(colorScheme = vizColorScheme(), typography = vizTypography(Tv.isTv)) {
+        // Sin una Surface debajo, el texto saldría negro sobre negro
+        CompositionLocalProvider(LocalContentColor provides Color.White, content = content)
+    }
 
 // AppCompatActivity: el diálogo "emitir a…" de Chromecast lo exige
 class MainActivity : AppCompatActivity() {

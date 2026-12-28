@@ -41,6 +41,8 @@ t('normalizeInt', () => { assert.equal(normalizeInt('3'), 3); assert.equal(norma
 console.log('extractores')
 t('quality 4K/1080/720/unknown', () => {
   assert.equal(extractQuality('Movie 2160p'), '4K')
+  assert.equal(extractQuality('Movie.1080p.UHD.BluRay'), '1080p')
+  assert.equal(extractQuality('Movie.UHD.BluRay'), '4K')
   assert.equal(extractQuality('Movie 1080p'), '1080p')
   assert.equal(extractQuality('Movie 720p'), '720p')
   assert.equal(extractQuality('Movie sin nada'), 'Unknown')

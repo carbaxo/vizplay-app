@@ -253,6 +253,12 @@ class SpeedTest {
         Sources.rank(todos, listOf("es-ES"), emptySet(), null, 6.0, 120).map { it.infoHash }.also { assertEquals(5, it.size) }.toSet()
     )
 
+    @Test fun `un 1080p sacado de un disco 4K es 1080p`() {
+        assertEquals("1080p", Search.quality("Peli.IMAX.1080p.UHD.BluRay.mkv"))
+        assertEquals("4K", Search.quality("Peli.UHD.BluRay.mkv"))
+        assertEquals("4K", Search.quality("Peli.2160p.mkv"))
+    }
+
     @Test fun `la calidad que se anuncia`() =
         assertEquals(listOf("480p", "720p", "1080p", "4K"), listOf(3.0, 8.0, 20.0, 50.0).map { SpeedRules.best(it) })
 }
