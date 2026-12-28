@@ -70,13 +70,13 @@ abstract class Capturas {
             coil.ImageLoader.Builder(ctx).allowHardware(false).logger(coil.util.DebugLogger()).build()
         )
         org.robolectric.shadows.ShadowLog.stream = System.out
+        // Una tele no tiene modo táctil; con él puesto, Compose no enfoca nada
+        if (tele) androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        a = Robolectric.buildActivity(MainActivity::class.java).setup().windowFocusChanged(true).get()
         // Un fotograma cada 16 ms, como un aparato. Por defecto el reloj no avanza entre
         // fotogramas y un desplazamiento se queda dando vueltas en el primero.
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
-        // Una tele no tiene modo táctil; con él puesto, Compose no enfoca nada
-        if (tele) androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
-        a = Robolectric.buildActivity(MainActivity::class.java).setup().windowFocusChanged(true).get()
     }
 
     /** Deja pasar tiempo de verdad (red) y de animaciones a la vez. */
