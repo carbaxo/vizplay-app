@@ -13,6 +13,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -85,13 +87,51 @@ fun Modifier.tvFocusRing(
     focusRequester: FocusRequester? = null
 ): Modifier {
     var focused by remember { mutableStateOf(false) }
-    val s by animateFloatAsState(if (focused) scale else 1f, tween(120), label = "tvRing")
     var m: Modifier = this
     if (focusRequester != null) m = m.focusRequester(focusRequester)
-    return m
-        .onFocusChanged { focused = it.isFocused }
+    return m.onFocusChanged { focused = it.isFocused }.tvRing(focused, shape, scale)
+}
+
+/** Solo el dibujo del anillo y el zoom, cuando el foco lo tiene otro (la tarjeta entera). */
+@Composable
+fun Modifier.tvRing(focused: Boolean, shape: Shape, scale: Float): Modifier {
+    val s by animateFloatAsState(if (focused) scale else 1f, tween(120), label = "tvRing")
+    return this
         .graphicsLayer { scaleX = s; scaleY = s }
         .border(BorderStroke(if (focused) 3.dp else 0.dp, if (focused) Tv.Ring else Color.Transparent), shape)
+}
+
+/**
+ * Una carátula con su texto debajo: se enfoca y se pulsa entera, pero el anillo lo
+ * dibuja ella solo alrededor de la imagen ([tvRing]). Rodeándolo todo tapaba el título.
+ * En la tele va sin el velo gris de Material, que oscurecía la carátula enfocada.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun Modifier.tvCard(focusRequester: FocusRequester?, onLongClick: () -> Unit, onClick: () -> Unit): Modifier {
+    val m = if (focusRequester != null) this.focusRequester(focusRequester) else this
+    return if (!Tv.isTv) m.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    else m.combinedClickable(
+        interactionSource = remember { MutableInteractionSource() }, indication = null,
+        onClick = onClick, onLongClick = onLongClick
+    )
+}
+
+/**
+ * Hasta dónde se mueve una lista para enseñar lo que tiene el foco.
+ *
+ * El de serie en las teles lleva lo enfocado a un punto EXACTO de la pantalla, y con el
+ * zoom del foco y los píxeles redondeados no llega nunca: la lista se quedaba corrigiendo
+ * décimas sin parar y el mando iba a tirones. Este se conforma con quedarse a dos píxeles.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+object TvScroll : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        val hueco = containerSize - size
+        val punto = (containerSize * 0.3f).coerceAtMost(hueco.coerceAtLeast(0f))
+        val d = offset - punto
+        return if (kotlin.math.abs(d) < 2f) 0f else d
+    }
 }
 
 /**

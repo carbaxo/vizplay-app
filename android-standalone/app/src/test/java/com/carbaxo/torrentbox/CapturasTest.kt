@@ -55,7 +55,7 @@ abstract class Capturas {
         // Si algo se queda dando vueltas, que se sepa dónde en vez de esperar sin fin
         val yo = Thread.currentThread()
         kotlin.concurrent.thread(isDaemon = true) {
-            Thread.sleep(75_000)
+            Thread.sleep(100_000)
             repeat(4) {
                 File("build/capturas").mkdirs()
                 File("build/capturas/atasco-${javaClass.simpleName}.txt")

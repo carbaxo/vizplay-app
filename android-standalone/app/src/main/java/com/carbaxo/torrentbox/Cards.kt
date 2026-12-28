@@ -129,18 +129,19 @@ fun PosterCard(
     onLong: () -> Unit = {},
     onClick: () -> Unit
 ) {
+    var focused by remember { mutableStateOf(false) }
     Column(
-        modifier.onFocusChanged { if (it.isFocused) onFocus() }
-            .tvClickableLong(NfShape, scale = 1.08f, focusRequester = focus, onLongClick = onLong, onClick = onClick)
+        modifier.onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() }
+            .tvCard(focus, onLong, onClick)
     ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(NfShape)) {
+        Box(Modifier.tvRing(focused, NfShape, 1.08f).fillMaxWidth().aspectRatio(2f / 3f).clip(NfShape)) {
             FadeImage(t.poster, t.title, Modifier.fillMaxSize())
             if (WatchStore.isWatchedTitle(t.type, t.tmdbId)) Badge("✓ Vista", Color(0xCC000000))
         }
         if (showTitle) {
             Text(
                 t.title, style = MaterialTheme.typography.bodySmall, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp)
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = if (Tv.isTv) 11.dp else 6.dp)
             )
             Text(
                 listOfNotNull(
@@ -168,11 +169,12 @@ fun ContinueCard(
     onClick: () -> Unit
 ) {
     val p = it.prog
+    var focused by remember { mutableStateOf(false) }
     Column(
-        Modifier.width(posterWidth()).onFocusChanged { f -> if (f.isFocused) onFocus() }
-            .tvClickableLong(NfShape, scale = 1.08f, focusRequester = focus, onLongClick = onLong, onClick = onClick)
+        Modifier.width(posterWidth()).onFocusChanged { f -> focused = f.isFocused; if (f.isFocused) onFocus() }
+            .tvCard(focus, onLong, onClick)
     ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(NfShape)) {
+        Box(Modifier.tvRing(focused, NfShape, 1.08f).fillMaxWidth().aspectRatio(2f / 3f).clip(NfShape)) {
             FadeImage(p.poster, p.name, Modifier.fillMaxSize())
             Box(
                 Modifier.fillMaxWidth().fillMaxHeight(0.4f).align(Alignment.BottomCenter)
@@ -192,7 +194,7 @@ fun ContinueCard(
         }
         Text(
             p.name, style = MaterialTheme.typography.bodySmall, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp)
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = if (Tv.isTv) 11.dp else 6.dp)
         )
         val left = if (it.isNext) "" else minutesLeft(p).let { m -> if (m.isBlank()) "" else "quedan $m" }
         Text(
