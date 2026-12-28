@@ -143,6 +143,7 @@ class CapturasMovilFichaTest : Capturas() {
         abrir(false)
         espera(12000)
         toca(0.5, 0.2)
+        Speed.test()     // sin Real-Debrid no se mide sola
         espera(12000)
         foto("movil-6-pelicula")
     }
@@ -176,6 +177,7 @@ class CapturasTeleTest : Capturas() {
         espera(1500)
         foto("tele-3-abajo")
         tecla(KeyEvent.KEYCODE_DPAD_CENTER)
+        Speed.test()
         espera(12000)
         foto("tele-4-ficha")
         tecla(KeyEvent.KEYCODE_DPAD_DOWN)
