@@ -13,7 +13,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -115,25 +114,6 @@ fun Modifier.tvCard(focusRequester: FocusRequester?, onLongClick: () -> Unit, on
         interactionSource = remember { MutableInteractionSource() }, indication = null,
         onClick = onClick, onLongClick = onLongClick
     )
-}
-
-/**
- * Hasta dónde se mueve una lista para enseñar lo que tiene el foco.
- *
- * El de serie en las teles lleva lo enfocado a un punto EXACTO de la pantalla, y con el
- * zoom del foco y los píxeles redondeados no llega nunca: la lista se quedaba corrigiendo
- * décimas sin parar y el mando iba a tirones. Este se conforma con quedarse a dos píxeles.
- */
-@OptIn(ExperimentalFoundationApi::class)
-object TvScroll : BringIntoViewSpec {
-    val traza = java.util.concurrent.ConcurrentLinkedDeque<String>()   // TEMPORAL
-    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
-        val hueco = containerSize - size
-        val punto = (containerSize * 0.3f).coerceAtMost(hueco.coerceAtLeast(0f))
-        val d = offset - punto
-        traza.addLast("${System.nanoTime() / 1_000_000 % 1_000_000} off=$offset size=$size cont=$containerSize d=$d"); if (traza.size > 60) traza.pollFirst()
-        return if (kotlin.math.abs(d) < 2f) 0f else d
-    }
 }
 
 /**

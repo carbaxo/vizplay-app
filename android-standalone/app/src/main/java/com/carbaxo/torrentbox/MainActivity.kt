@@ -23,8 +23,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -69,7 +67,6 @@ private val mainHandler = Handler(Looper.getMainLooper())
 private fun onMain(block: () -> Unit) = mainHandler.post(block)
 
 // AppCompatActivity: el diálogo "emitir a…" de Chromecast lo exige
-@OptIn(ExperimentalFoundationApi::class)   // LocalBringIntoViewSpec
 class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -109,12 +106,9 @@ class MainActivity : AppCompatActivity() {
                 typography = vizTypography(Tv.isTv)
             ) {
                 Surface(Modifier.fillMaxSize(), color = Bg) {
-                    val app = @Composable {
-                        AppScreen(
-                            onPlayUrl = { url, c -> startActivity(playerIntent(c).putExtra("url", url)) }
-                        )
-                    }
-                    if (Tv.isTv) CompositionLocalProvider(LocalBringIntoViewSpec provides TvScroll, content = app) else app()
+                    AppScreen(
+                        onPlayUrl = { url, c -> startActivity(playerIntent(c).putExtra("url", url)) }
+                    )
                 }
             }
         }
