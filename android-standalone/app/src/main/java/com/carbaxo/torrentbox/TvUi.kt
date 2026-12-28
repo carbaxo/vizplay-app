@@ -13,9 +13,11 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,7 +30,9 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 /**
  * Todo lo que hace que la app se pueda manejar con el MANDO de una tele.
@@ -180,3 +184,36 @@ fun Modifier.tvFocusable(): Modifier = this.focusable()
 /** Pide el foco al entrar en la pantalla; en el móvil no hace nada. */
 @Composable
 fun rememberTvFocus(): FocusRequester = remember { FocusRequester() }
+
+/** Título con el que se abrió la última ficha: al cerrarla, el foco vuelve a él. */
+object TvVuelta { var key = "" }
+
+/**
+ * Se asegura de que al entrar en una pantalla ALGO tenga el foco del mando. Pedirlo una
+ * vez no basta: si se pide mientras la ficha se está cerrando se pierde con ella, y sin
+ * foco el mando no hace nada. Se insiste hasta que la animación ha terminado; primero lo
+ * que se quería enfocar ([wanted]) y, si no está en pantalla, lo primero que haya.
+ *
+ * Con [ready] a falso espera: mientras carga, lo primero que hay no es lo que se busca.
+ * Devuelve el modificador que hay que poner en el contenedor.
+ */
+@Composable
+fun tvEnterFocus(key: Any?, wanted: FocusRequester?, ready: Boolean = true): Modifier {
+    if (!Tv.isTv) return Modifier
+    val view = LocalView.current
+    val all = remember { FocusRequester() }
+    var inside by remember { mutableStateOf(false) }
+    LaunchedEffect(key, ready) {
+        if (!ready) return@LaunchedEffect
+        var steady = 0
+        for (i in 0 until 14) {
+            delay(100)
+            if (inside) { if (++steady >= 5) break else continue }
+            steady = 0
+            if (!view.hasFocus()) view.requestFocus()
+            if (wanted != null) runCatching { wanted.requestFocus() }
+            if (!inside && (wanted == null || i >= 4)) runCatching { all.requestFocus() }
+        }
+    }
+    return Modifier.onFocusChanged { inside = it.hasFocus }.focusRequester(all).focusGroup()
+}

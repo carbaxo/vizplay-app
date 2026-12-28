@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -389,13 +390,17 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit) {
         }
     }
 
+    // Abrir una ficha quita de en medio la pantalla de debajo: esto guarda por dónde iba
+    // cada lista y qué filtro tenía, para encontrarla igual al volver
+    val saved = rememberSaveableStateHolder()
+    val open: (OpenReq) -> Unit = { TvVuelta.key = it.title.key; detail = it }
     val screen: @Composable (Tab) -> Unit = { t ->
         when (t) {
-            Tab.DISCOVER -> DiscoverScreen(descubrir, catalogType, { catalogType = it }, kids = kids, onOpen = { detail = it })
-            Tab.LIBRARY -> LibraryScreen(onOpen = { detail = it })
+            Tab.DISCOVER -> DiscoverScreen(descubrir, catalogType, { catalogType = it }, kids = kids, onOpen = open)
+            Tab.LIBRARY -> LibraryScreen(onOpen = open)
             // Buscar también con perfil infantil: antes llevaba al catálogo
             // filtrado, y así no había forma de pedir una serie por su nombre.
-            Tab.SEARCH -> SearchScreen(buscar, onOpen = { detail = it })
+            Tab.SEARCH -> SearchScreen(buscar, onOpen = open)
             Tab.LIVE -> LiveScreen(kids = kids) { ch ->
                 // Los de YouTube no van por ExoPlayer: llevan su reproductor
                 // incrustado, que es lo que permite verlos sin salir de la app.
@@ -416,7 +421,7 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit) {
             transitionSpec = {
                 (fadeIn(tween(220, delayMillis = 40)) + slideInVertically(tween(260)) { it / 40 }) togetherWith fadeOut(tween(120))
             }
-        ) { t -> Box(Modifier.fillMaxSize()) { screen(t) } }
+        ) { t -> Box(Modifier.fillMaxSize()) { saved.SaveableStateProvider(t.name) { screen(t) } } }
     }
 
     val home: @Composable () -> Unit = {

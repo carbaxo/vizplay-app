@@ -69,6 +69,10 @@ class DescubrirState {
     val filas = HashMap<String, LazyListState>()
     /** Última carátula con el foco del mando: "fila|título". */
     var focusKey = ""
+    /** Lo que enseñaba la cabecera de la tele. */
+    var hero: Tmdb.Title? = null
+    /** Lo ya cargado de «Ver más», para volver de una ficha al mismo sitio. */
+    var ampliada: BrowseState? = null
     fun fila(name: String) = filas.getOrPut(name) { LazyListState() }
 }
 
@@ -105,7 +109,9 @@ fun DiscoverScreen(
     }
 
     st.browse?.let { (prov, nm) ->
-        BrowseScreen(prov, nm, type, kids, onOpen = { onOpen(OpenReq(it)) }, onBack = { st.browse = null })
+        val key = "$prov|$type|$kids"
+        val bs = remember(key) { st.ampliada?.takeIf { it.key == key } ?: BrowseState(key).also { st.ampliada = it } }
+        BrowseScreen(bs, prov, nm, type, kids, onOpen = { onOpen(OpenReq(it)) }, onBack = { st.browse = null; st.ampliada = null })
         return
     }
 
@@ -119,7 +125,7 @@ fun DiscoverScreen(
 
     // Lo que enseña la cabecera: en la tele, lo que tenga el foco; en el móvil, lo
     // más popular, cambiando solo.
-    var hero by remember { mutableStateOf<Tmdb.Title?>(null) }
+    var hero by remember { mutableStateOf(if (Tv.isTv) st.hero else null) }
     val top = st.rows.firstOrNull()?.items.orEmpty().filter { it.backdrop != null }.take(6)
     if (!Tv.isTv) LaunchedEffect(top.map { it.tmdbId }) {
         if (top.isEmpty()) return@LaunchedEffect
@@ -136,11 +142,7 @@ fun DiscoverScreen(
         CONT -> "$CONT|${cont.first().prog.titleId}"
         else -> "$rowNames|${st.rows.first().items.first().key}"
     }
-    LaunchedEffect(rowNames) {
-        if (!Tv.isTv || rowNames.isBlank()) return@LaunchedEffect
-        kotlinx.coroutines.delay(250)
-        runCatching { focus.requestFocus() }
-    }
+    val enter = tvEnterFocus(rowNames, focus, ready = rowNames.isNotBlank())
     fun focusFor(k: String) = if (Tv.isTv && k == st.focusKey) focus else null
 
     val margin = sideMargin()
@@ -160,7 +162,7 @@ fun DiscoverScreen(
                     val k = "$name|${t.key}"
                     PosterCard(
                         t, focus = focusFor(k),
-                        onFocus = { hero = t; st.focusKey = k },
+                        onFocus = { hero = t; st.hero = t; st.focusKey = k },
                         onLong = { menu = t to null }
                     ) { st.focusKey = k; onOpen(OpenReq(t)) }
                 }
@@ -218,7 +220,7 @@ fun DiscoverScreen(
                             val k = "$CONT|${p.titleId}"
                             ContinueCard(
                                 it, focus = focusFor(k),
-                                onFocus = { hero = t; st.focusKey = k },
+                                onFocus = { hero = t; st.hero = t; st.focusKey = k },
                                 onLong = { menu = t to it }
                             ) { st.focusKey = k; onOpen(OpenReq(t, it.season, it.episode, autoplay = true)) }
                         }
@@ -277,7 +279,7 @@ fun DiscoverScreen(
         }
     }
 
-    if (Tv.isTv) Column(Modifier.fillMaxSize()) {
+    if (Tv.isTv) Column(Modifier.fillMaxSize().then(enter)) {
         TvHero(hero, Modifier.fillMaxWidth().weight(0.42f))
         rowsList(Modifier.fillMaxWidth().weight(0.58f))
     } else rowsList(Modifier.fillMaxSize())
@@ -378,34 +380,40 @@ private fun TvHero(t: Tmdb.Title?, modifier: Modifier) {
 @Composable
 private fun gridCells() = GridCells.Adaptive(posterWidth() - 8.dp)
 
+class BrowseState(val key: String) {
+    val items = mutableStateListOf<Tmdb.Title>()
+    var page = 0
+    var loading by mutableStateOf(false)
+    var end by mutableStateOf(false)
+    val grid = androidx.compose.foundation.lazy.grid.LazyGridState()
+}
+
 @Composable
 fun BrowseScreen(
-    provider: String, name: String, type: String, kids: Boolean,
+    st: BrowseState, provider: String, name: String, type: String, kids: Boolean,
     onOpen: (Tmdb.Title) -> Unit, onBack: () -> Unit
 ) {
-    val items = remember { mutableStateListOf<Tmdb.Title>() }
-    var page by remember { mutableIntStateOf(0) }
-    var loading by remember { mutableStateOf(false) }
-    var end by remember { mutableStateOf(false) }
-    val grid = rememberLazyGridState()
+    val items = st.items
+    val grid = st.grid
     val focus = rememberTvFocus()
 
     fun loadNext() {
-        if (loading || end) return
-        loading = true
+        if (st.loading || st.end) return
+        st.loading = true
         val genreId = provider.substringAfter("genre:", "").toIntOrNull()
-        Tmdb.discover(type, if (genreId == null) provider else null, genreId, page + 1, kids) { list, _ ->
+        Tmdb.discover(type, if (genreId == null) provider else null, genreId, st.page + 1, kids) { list, _ ->
             onMain {
-                loading = false
-                if (list.isNullOrEmpty()) end = true
-                else { page++; val have = items.map { it.key }.toSet(); items.addAll(list.filter { it.key !in have }) }
+                st.loading = false
+                if (list.isNullOrEmpty()) st.end = true
+                else { st.page++; val have = items.map { it.key }.toSet(); items.addAll(list.filter { it.key !in have }) }
             }
         }
     }
-    LaunchedEffect(provider, type) { items.clear(); page = 0; end = false; loadNext() }
-    LaunchedEffect(items.isNotEmpty()) {
-        if (Tv.isTv && items.isNotEmpty()) { kotlinx.coroutines.delay(200); runCatching { focus.requestFocus() } }
+    LaunchedEffect(st) { if (items.isEmpty()) loadNext() }
+    val wantedKey = remember(items.isNotEmpty()) {
+        (items.firstOrNull { it.key == TvVuelta.key } ?: items.firstOrNull())?.key
     }
+    val enter = tvEnterFocus(Unit, focus, ready = items.isNotEmpty())
     // Al acercarse al final se piden más, sin tener que pulsar nada
     val near by remember { derivedStateOf { (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) > items.size - 12 } }
     LaunchedEffect(near, items.size) { if (near && items.isNotEmpty()) loadNext() }
@@ -414,7 +422,7 @@ fun BrowseScreen(
     var menu by remember { mutableStateOf<Tmdb.Title?>(null) }
     menu?.let { t -> TitleMenu(t, null, onOpen = { onOpen(t) }, onClose = { menu = null }) }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().then(enter)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = sideMargin() - 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack, modifier = Modifier.tvFocusRing()) { Icon(Icons.Filled.ArrowBack, "Volver") }
             Text(name, style = MaterialTheme.typography.titleLarge)
@@ -426,14 +434,14 @@ fun BrowseScreen(
         ) {
             items(items.size, key = { items[it].key }) { i ->
                 PosterCard(
-                    items[i], Modifier.fillMaxWidth(), focus = if (i == 0) focus else null, showTitle = true,
+                    items[i], Modifier.fillMaxWidth(), focus = if (items[i].key == wantedKey) focus else null, showTitle = true,
                     onLong = { menu = items[i] }
                 ) { onOpen(items[i]) }
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                    if (loading) CircularProgressIndicator(color = Accent, modifier = Modifier.size(28.dp))
-                    else if (end) Text("No hay más", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    if (st.loading) CircularProgressIndicator(color = Accent, modifier = Modifier.size(28.dp))
+                    else if (st.end) Text("No hay más", color = Muted, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -502,14 +510,15 @@ fun SearchScreen(st: BuscarState, onOpen: (OpenReq) -> Unit) {
     var menu by remember { mutableStateOf<Tmdb.Title?>(null) }
     menu?.let { t -> TitleMenu(t, null, onOpen = { onOpen(OpenReq(t)) }, onClose = { menu = null }) }
     val field = rememberTvFocus()
-    LaunchedEffect(Unit) {
-        if (Tv.isTv && st.results.isEmpty()) { kotlinx.coroutines.delay(200); runCatching { field.requestFocus() } }
-    }
+    // De vuelta de una ficha, en la carátula que se abrió; si no, en el buscador
+    val back = rememberTvFocus()
+    val returning = remember { st.results.any { it.key == TvVuelta.key } }
+    val enter = tvEnterFocus(Unit, if (returning) back else field)
 
     fun open(t: Tmdb.Title) { Prefs.addRecentSearch(st.query); onOpen(OpenReq(t)) }
 
     val m = sideMargin()
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().then(enter)) {
         Row(Modifier.padding(horizontal = m, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (canTalk && Tv.isTv) {
                 FilledIconButton(
@@ -555,7 +564,10 @@ fun SearchScreen(st: BuscarState, onOpen: (OpenReq) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(shown.size, key = { shown[it].key }) { i ->
-                PosterCard(shown[i], Modifier.fillMaxWidth(), showTitle = true, onLong = { menu = shown[i] }) { open(shown[i]) }
+                PosterCard(
+                    shown[i], Modifier.fillMaxWidth(), focus = if (returning && shown[i].key == TvVuelta.key) back else null,
+                    showTitle = true, onLong = { menu = shown[i] }
+                ) { open(shown[i]) }
             }
         }
     }
@@ -580,7 +592,11 @@ fun LibraryScreen(onOpen: (OpenReq) -> Unit) {
     var menu by remember { mutableStateOf<Tmdb.Title?>(null) }
     menu?.let { t -> TitleMenu(t, null, onOpen = { onOpen(OpenReq(t)) }, onClose = { menu = null }) }
 
-    Column(Modifier.fillMaxSize()) {
+    val back = rememberTvFocus()
+    val returning = remember { items.any { it.key == TvVuelta.key } }
+    val enter = tvEnterFocus(Unit, if (returning) back else null)
+
+    Column(Modifier.fillMaxSize().then(enter)) {
         Text(
             "Mi biblioteca", style = MaterialTheme.typography.headlineSmall,
             modifier = Modifier.padding(horizontal = m, vertical = 10.dp)
@@ -609,7 +625,10 @@ fun LibraryScreen(onOpen: (OpenReq) -> Unit) {
         ) {
             items(items.size, key = { items[it].key }) { i ->
                 val t = items[i]
-                PosterCard(t, Modifier.fillMaxWidth(), showTitle = true, onLong = { menu = t }) { onOpen(OpenReq(t)) }
+                PosterCard(
+                    t, Modifier.fillMaxWidth(), focus = if (returning && t.key == TvVuelta.key) back else null,
+                    showTitle = true, onLong = { menu = t }
+                ) { onOpen(OpenReq(t)) }
             }
         }
     }
