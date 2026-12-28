@@ -46,13 +46,15 @@ object CastProxy {
 
     fun init(ctx: Context) { app = ctx.applicationContext }
 
-    /** Dirección del móvil en la red de casa, o null si no está en ninguna. */
+    /** Dirección del móvil en la red donde está la tele, o null si no está en ninguna. */
     private fun localIp(): String? = runCatching {
         NetworkInterface.getNetworkInterfaces().toList()
             .filter { it.isUp && !it.isLoopback && !it.isVirtual }
             // La wifi primero; una VPN o los datos móviles no llegan a la tele
-            .sortedBy { if (it.name.startsWith("wlan")) 0 else if (it.name.startsWith("eth")) 1 else 2 }
-            .filterNot { it.name.startsWith("tun") || it.name.startsWith("rmnet") || it.name.startsWith("ppp") }
+            // («ap», «swlan»: la wifi que COMPARTE el móvil, con la tele o el proyector
+            // conectados a él).
+            .filterNot { n -> listOf("tun", "rmnet", "ccmni", "ppp", "pdp", "dummy", "v4-").any { n.name.startsWith(it) } }
+            .sortedBy { n -> listOf("ap", "swlan", "softap", "wlan", "eth").indexOfFirst { n.name.startsWith(it) }.let { if (it < 0) 9 else it } }
             .flatMap { it.inetAddresses.toList() }
             .firstOrNull { it is Inet4Address && it.isSiteLocalAddress }?.hostAddress
     }.getOrNull()

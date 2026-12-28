@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#0c0b11" />
+  <meta name="theme-color" content="#141414" />
   <title>VizPlay</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='24' fill='%237b5bf5'/><path d='M38 28v44l36-22z' fill='white'/></svg>" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='24' fill='%23c41e3a'/><path d='M38 28v44l36-22z' fill='white'/></svg>" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -53,17 +53,17 @@
       </div>
 
       <nav class="nav">
-        <button class="nav-item active" data-view="discover" title="Descubrir">
+        <button class="nav-item active" data-view="discover" title="Inicio">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
-          <span class="nav-label">Descubrir</span>
+          <span class="nav-label">Inicio</span>
         </button>
         <button class="nav-item" data-view="search" title="Buscar">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
           <span class="nav-label">Buscar</span>
         </button>
-        <button class="nav-item" data-view="favorites" title="Favoritos">
+        <button class="nav-item" data-view="favorites" title="Biblioteca">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
-          <span class="nav-label">Favoritos</span>
+          <span class="nav-label">Biblioteca</span>
         </button>
         <button class="nav-item" data-view="downloads" title="Descargas">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
@@ -87,7 +87,7 @@
           <rect width="32" height="32" rx="4" fill="#c41e3a"/>
           <path d="M12 9.5v13l11-6.5z" fill="#fff"/>
         </svg>
-        <h1 id="view-title" class="view-title">Descubrir</h1>
+        <h1 id="view-title" class="view-title">Inicio</h1>
         <div class="topbar-right">
           <div class="user-chip">
             <span id="user-avatar" class="avatar"></span>
@@ -114,6 +114,7 @@
 
         <!-- DESCUBRIR (catálogos) -->
         <section class="view" id="view-discover">
+          <div id="hero" class="hero hidden"></div>
           <div id="continue-row"></div>
           <div id="my-list"></div>
           <div id="recs-row"></div>
@@ -187,7 +188,10 @@
 
         <!-- FAVORITOS -->
         <section class="view hidden" id="view-favorites">
+          <h3 class="catalog-head">Mi lista</h3>
           <div id="favorites-grid" class="poster-grid"></div>
+          <h3 id="history-title" class="catalog-head hidden">Visto últimamente</h3>
+          <div id="history-grid" class="poster-grid"></div>
         </section>
 
         <!-- DESCARGAS (vía Real-Debrid) -->
@@ -306,6 +310,15 @@
         <button id="player-next" class="btn-primary hidden">▶ Siguiente episodio</button>
         <p id="player-note" class="player-note"></p>
       </div>
+    </div>
+  </div>
+
+  <!-- Elegir un vídeo de un pack -->
+  <div id="pick-overlay" class="avatar-overlay hidden">
+    <div class="avatar-box pick-box" role="dialog" aria-label="Elegir vídeo">
+      <div class="avatar-box-head"><h3>¿Cuál quieres ver?</h3></div>
+      <div id="pick-list" class="pick-list"></div>
+      <div class="avatar-box-actions"><button id="pick-close" class="btn-ghost">Cancelar</button></div>
     </div>
   </div>
 

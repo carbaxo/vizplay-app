@@ -16,6 +16,7 @@ const api = (path, opts = {}) => fetch(API_BASE + path, {
 let CONFIG = { search: false, catalogs: false, allowRegistration: true }
 let CURRENT_USER = null
 let LAST_RESULTS = []
+let LAST_WHERE = {}
 let QUALITY_FILTER = 'all'
 let CATALOG_TYPE = 'movie'
 let pollTimer = null
@@ -32,8 +33,12 @@ let RD = { configured: false }
 let RD_DOWNLOADS = [] // descargas a disco vía Real-Debrid
 let SEARCH_CONTEXT = null // { wid: 'movie:123', title } del póster clicado
 const KIDS = () => !!(ACTIVE_PROFILE && ACTIVE_PROFILE.kids)
-// Títulos completamente vistos (wid = 'movie:123' | 'series:456')
-const watchedWids = () => new Set(MY.progress.filter((p) => p.watched && p.titleId).map((p) => p.titleId))
+// Reglas de lo visto, compartidas con el servidor y con la app (history.js)
+let H = null
+const historyReady = import('./history.js').then((m) => { H = m })
+// Películas vistas (wid = 'movie:123'). Una serie no se marca entera por haber
+// visto un capítulo: eso se ve capítulo a capítulo en su ficha.
+const watchedWids = () => new Set(MY.progress.filter((p) => p.watched && p.type !== 'series').map((p) => p.titleId))
 
 // ===================== Firebase (Google + Firestore) =====================
 // El SDK se sirve autoalojado desde /vendor. Si no hay configuración
@@ -62,7 +67,6 @@ function fbUserReady () {
 // --- Sincronización del estado con Firestore ---
 // Documento por usuario: { profiles: [...], states: { [profileId]: {favorites, progress, settings} } }
 let cloudRef = null
-let cloudSaveTimer = null
 let CLOUD_DOC = null
 
 // Lee el documento del usuario (perfiles + estados de todos los perfiles)
@@ -99,41 +103,63 @@ async function connectCloudDoc () {
   }
 }
 
-// Al elegir perfil: si la nube tiene estado para ese perfil, gana la nube
+// Al elegir perfil se JUNTA lo de aquí con lo de la nube. Antes ganaba la nube
+// entera y lo visto sin conexión se perdía.
 function adoptCloudState () {
   if (!cloudRef || !ACTIVE_PROFILE) return
   const s = CLOUD_DOC && CLOUD_DOC.states && CLOUD_DOC.states[ACTIVE_PROFILE.id]
+  const local = MY.progress
   if (s) {
+    const cloud = Array.isArray(s.progress) ? s.progress : []
     MY = {
       favorites: Array.isArray(s.favorites) ? s.favorites : [],
-      progress: Array.isArray(s.progress) ? s.progress : [],
+      progress: H.merge(local, cloud),
       settings: s.settings && typeof s.settings === 'object' ? s.settings : {}
     }
     FAV_IDS = new Set(MY.favorites.map((f) => f.id))
+    if (cloud.length) pushLocal(cloud)
+    const have = new Map(cloud.map((p) => [p.key, p.updatedAt || '']))
+    const missing = local.filter((p) => (p.updatedAt || '') > (have.get(p.key) || ''))
+    if (missing.length) cloudEdit((st) => ({ progress: H.merge(st.progress, missing) }))
   } else {
-    cloudSave() // primer dispositivo con este perfil: sube el estado local
+    // Primer aparato con este perfil: sube lo que hay aquí
+    const mine = MY
+    cloudEdit(() => ({ favorites: mine.favorites, progress: mine.progress, settings: mine.settings }))
   }
 }
 
-// Guardado debounced del documento completo (perfiles + estado del perfil activo)
-function cloudSave () {
+// Cambia ALGO del perfil activo en la nube, partiendo de lo que haya en ese
+// momento. Antes se subía el documento entero tal como se leyó al arrancar, y
+// eso borraba lo que se hubiera visto entretanto en el móvil o en la tele.
+function cloudEdit (change) {
+  if (!cloudRef || !ACTIVE_PROFILE) return
+  const ref = cloudRef
+  const pid = ACTIVE_PROFILE.id
+  FB.db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref)
+    const st = ((snap.data() || {}).states || {})[pid] || {}
+    const patch = change({ favorites: st.favorites || [], progress: st.progress || [], settings: st.settings || {} })
+    tx.set(ref, { states: { [pid]: patch }, updatedAt: new Date().toISOString() }, { merge: true })
+  }).catch((err) => console.error('[cloud] guardado:', err))
+}
+
+// La lista de perfiles (al crear, borrar o cambiar uno)
+function cloudSaveProfiles () {
   if (!cloudRef) return
-  clearTimeout(cloudSaveTimer)
-  cloudSaveTimer = setTimeout(() => {
-    CLOUD_DOC = CLOUD_DOC || {}
-    CLOUD_DOC.profiles = PROFILES
-    CLOUD_DOC.states = { ...(CLOUD_DOC.states || {}) }
-    if (ACTIVE_PROFILE) {
-      CLOUD_DOC.states[ACTIVE_PROFILE.id] = { favorites: MY.favorites, progress: MY.progress, settings: MY.settings }
-    }
-    // merge:true para no pisar campos que escriben otras apps (p. ej. la app
-    // Android guarda el token de Real-Debrid en account.rdToken)
-    cloudRef.set({
-      profiles: CLOUD_DOC.profiles,
-      states: CLOUD_DOC.states,
-      updatedAt: new Date().toISOString()
-    }, { merge: true }).catch((err) => console.error('[cloud] guardado:', err))
-  }, 800)
+  cloudRef.set({ profiles: PROFILES, updatedAt: new Date().toISOString() }, { merge: true })
+    .catch((err) => console.error('[cloud] perfiles:', err))
+}
+
+const pushLocal = (entries) => api('/api/me/progress', {
+  method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entries })
+}).catch(() => {})
+
+// Apunta entradas de lo visto: aquí, en el servidor y en la nube.
+function saveEntries (entries) {
+  MY.progress = H.merge(entries, MY.progress)
+  pushLocal(entries)
+  cloudEdit((st) => ({ progress: H.merge(st.progress, entries) }))
+  renderContinueRow()
 }
 
 // --- Token de Real-Debrid compartido entre dispositivos (account.rdToken) ---
@@ -190,7 +216,7 @@ function escapeHtml (str) {
 function $ (id) { return document.getElementById(id) }
 
 // ===================== Navegación (sidebar) =====================
-const VIEW_TITLES = { discover: 'Descubrir', search: 'Buscar', favorites: 'Favoritos', downloads: 'Descargas', settings: 'Ajustes', detail: 'Detalle', browse: 'Explorar' }
+const VIEW_TITLES = { discover: 'Inicio', search: 'Buscar', favorites: 'Biblioteca', downloads: 'Descargas', settings: 'Ajustes', detail: 'Detalle', browse: 'Explorar' }
 let CURRENT_VIEW = 'discover'
 
 function switchView (view) {
@@ -268,7 +294,7 @@ async function onLoggedIn (user) {
   loginView.classList.add('hidden')
   $('user-name').textContent = user.username
   $('user-avatar').textContent = (user.username || '?').charAt(0).toUpperCase()
-  await loadConfig()
+  await Promise.all([loadConfig(), historyReady])
   // Perfiles: primero la nube (si hay sesión Google), después el servidor local
   await connectCloudDoc()
   adoptCloudRdToken() // en segundo plano: adopta el token RD guardado en la nube
@@ -308,7 +334,7 @@ function syncProfilesToLocal () {
         api('/api/me/profiles', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: p.id, name: p.name, kids: p.kids })
+          body: JSON.stringify({ id: p.id, name: p.name, kids: p.kids, avatar: p.avatar })
         }).catch(() => {})
       }
     }
@@ -327,6 +353,7 @@ async function selectProfile (profile) {
   adoptCloudState()
   applySettings()
   renderMyList()
+  loadContinueEpisodes()
   renderFavoritesView()
   switchView(CONFIG.catalogs ? 'discover' : (KIDS() ? 'downloads' : 'search'))
   render()
@@ -422,7 +449,7 @@ $('profile-new').addEventListener('submit', async (e) => {
     const data = await res.json()
     if (!res.ok) throw new Error(data.error || 'Error')
     PROFILES.push(data.profile)
-    cloudSave()
+    cloudSaveProfiles()
     $('profile-new-name').value = ''
     $('profile-new-kids').checked = false
     NEW_PROFILE_AVATAR = ''
@@ -542,7 +569,7 @@ function saveSettings (patch) {
   api('/api/me/settings', {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch)
   }).catch(() => {})
-  cloudSave()
+  cloudEdit((st) => ({ settings: { ...st.settings, ...patch } }))
 }
 
 // ===================== App nativa (APK de Android) =====================
@@ -677,6 +704,7 @@ $('logout-btn').addEventListener('click', async () => {
   FAV_IDS = new Set()
   LAST_CATALOGS = []
   lastContinueHtml = ''
+  clearInterval(heroTimer)
   document.body.classList.remove('kids-mode')
   $('search-results').innerHTML = ''
   $('catalogs').innerHTML = ''
@@ -728,6 +756,7 @@ async function loadCatalogs () {
 
 function renderCatalogs (catalogs) {
   LAST_CATALOGS = catalogs
+  renderHero(catalogs)
   catalogsEl.innerHTML = catalogs.map((cat) => `
     <div class="catalog-row">
       <div class="catalog-head">
@@ -739,6 +768,46 @@ function renderCatalogs (catalogs) {
   wirePosterCards(catalogsEl)
   catalogsEl.querySelectorAll('.see-more').forEach((b) => b.addEventListener('click', () =>
     openBrowse({ title: b.dataset.name, provider: b.dataset.provider, type: b.dataset.type })))
+}
+
+// La cabecera grande de Inicio: lo más popular que tenga buena imagen
+let heroTimer = null
+function renderHero (catalogs) {
+  const el = $('hero')
+  clearInterval(heroTimer)
+  const items = catalogs.map((c) => c.items.find((i) => i.backdrop && i.overview)).filter(Boolean)
+    .filter((x, i, l) => l.findIndex((y) => y.tmdbId === x.tmdbId) === i).slice(0, 5)
+  el.classList.toggle('hidden', !items.length)
+  if (!items.length) return
+  let at = 0
+  const show = () => {
+    const it = items[at]
+    el.innerHTML = `
+      <div class="hero-img" style="background-image:url('${escapeHtml(it.backdrop)}')"></div>
+      <div class="hero-text">
+        <h2>${escapeHtml(it.title)}</h2>
+        <p class="hero-meta">${[it.type === 'series' ? 'Serie' : 'Película', it.year, it.rating ? '★ ' + it.rating : ''].filter(Boolean).map((x) => escapeHtml(String(x))).join('  ·  ')}</p>
+        <p class="hero-overview">${escapeHtml(it.overview)}</p>
+        <div class="detail-actions">
+          <button class="btn-primary btn-big" data-hero="play">${PLAY_ICON}<span>Ver</span></button>
+          <button class="btn-ghost btn-big" data-hero="info">Más información</button>
+        </div>
+      </div>
+      <div class="hero-dots">${items.map((_, i) => `<button class="${i === at ? 'on' : ''}" data-dot="${i}" aria-label="Destacado ${i + 1}"></button>`).join('')}</div>`
+    const open = (play) => openDetail({ wid: widOf(it), title: it.title, type: it.type }, play ? {} : null)
+    el.querySelector('[data-hero=play]').addEventListener('click', () => open(true))
+    el.querySelector('[data-hero=info]').addEventListener('click', () => open(false))
+    el.querySelectorAll('[data-dot]').forEach((b) => b.addEventListener('click', () => { at = Number(b.dataset.dot); show() }))
+  }
+  show()
+  // Pasa sola, salvo que se esté encima o en otra pantalla
+  if (items.length > 1 && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    heroTimer = setInterval(() => {
+      if (CURRENT_VIEW !== 'discover' || document.hidden || el.matches(':hover, :focus-within')) return
+      at = (at + 1) % items.length
+      show()
+    }, 9000)
+  }
 }
 
 // ===================== Pósters + favoritos =====================
@@ -801,8 +870,10 @@ let DETAIL = null // { tmdbId, type, title, seasons?, season? }
 const fmtRuntime = (min) => min >= 60 ? `${Math.floor(min / 60)}h ${min % 60}min` : `${min}min`
 
 async function openDetail (d, resumeEp) {
+  EPISODE_CTX = null // el de la ficha anterior no vale para esta
   const m = /^(movie|series):(\d+)$/.exec(d.wid || '')
   if (!m) {
+    DETAIL = null // si no, el progreso se apuntaría al último título abierto
     // Sin id de TMDB (p.ej. búsqueda manual): cae a la búsqueda clásica.
     // Los catálogos infantiles siempre traen id, así que aquí no hace falta
     // bloquear: si llegara sin id en un perfil infantil, no abrimos búsqueda libre.
@@ -833,13 +904,15 @@ async function openDetail (d, resumeEp) {
     renderDetail(DETAIL)
     if (type === 'movie') {
       loadDetailSources({})
-    } else if (type === 'series' && DETAIL.seasons && DETAIL.seasons.length) {
-      // Al reanudar desde "continuar viendo" abrimos su temporada y episodio
-      const wanted = resumeEp && DETAIL.seasons.some((x) => x.season === resumeEp.season)
-        ? resumeEp.season
-        : DETAIL.seasons[0].season
-      await selectSeason(wanted)
-      if (resumeEp) loadDetailSources({ season: resumeEp.season, episode: resumeEp.episode })
+      if (resumeEp) playBest()
+    } else if (DETAIL.seasons && DETAIL.seasons.length) {
+      SERIES_EPISODES[tmdbId] = airedOf(DETAIL)
+      // Se abre por donde se va; si se viene de «continuar viendo», se pone ya
+      const at = resumeEp && DETAIL.seasons.some((x) => x.season === resumeEp.season) ? resumeEp : seriesPoint(DETAIL)
+      DETAIL.point = at
+      updatePlayButton()
+      await selectSeason(at.season)
+      if (resumeEp) playBest(at)
     }
   } catch (err) {
     $('detail-content').innerHTML = `<p class="empty">${escapeHtml(err.message)}</p>`
@@ -849,7 +922,6 @@ async function openDetail (d, resumeEp) {
 function renderDetail (d) {
   const favIdVal = 'tmdb:' + d.tmdbId
   const isFav = FAV_IDS.has(favIdVal)
-  const watched = watchedWids().has(`${d.type}:${d.tmdbId}`)
   const meta = [
     d.type === 'series' ? 'Serie' : 'Película',
     d.year,
@@ -859,17 +931,20 @@ function renderDetail (d) {
   ].filter(Boolean)
 
   $('detail-content').innerHTML = `
-    <div class="detail-hero" ${d.backdrop ? `style="background-image:linear-gradient(to top, var(--bg) 2%, rgba(12,11,17,.55) 55%, rgba(12,11,17,.25) 100%), url('${escapeHtml(d.backdrop)}')"` : ''}>
+    <div class="detail-hero" ${d.backdrop ? `style="background-image:linear-gradient(to top, var(--bg) 2%, rgba(20,20,20,.55) 55%, rgba(20,20,20,.2) 100%), linear-gradient(to right, rgba(20,20,20,.8), transparent 70%), url('${escapeHtml(d.backdrop)}')"` : ''}>
       <button id="detail-back" class="btn-ghost detail-back">← Volver</button>
       <div class="detail-head">
         ${d.poster ? `<img class="detail-poster" src="${escapeHtml(d.poster)}" alt="" />` : ''}
         <div class="detail-info">
-          <h2 class="detail-title">${escapeHtml(d.title)}${watched ? ' <span class="poster-watched static">✓ Visto</span>' : ''}</h2>
+          <h2 class="detail-title">${escapeHtml(d.title)}</h2>
           <div class="detail-meta">${meta.map((x) => `<span>${escapeHtml(String(x))}</span>`).join('')}</div>
           ${d.tagline ? `<p class="detail-tagline">${escapeHtml(d.tagline)}</p>` : ''}
           <p class="detail-overview">${escapeHtml(d.overview || 'Sin descripción disponible.')}</p>
+          <div id="detail-progress" class="detail-progress hidden"></div>
           <div class="detail-actions">
-            <button id="detail-fav" class="btn-ghost">${isFav ? '❤ En favoritos' : '♡ Añadir a favoritos'}</button>
+            <button id="detail-play" class="btn-primary btn-big"></button>
+            <button id="detail-fav" class="btn-ghost">${isFav ? '✓ En mi lista' : '＋ Mi lista'}</button>
+            ${d.type === 'movie' ? '<button id="detail-watched" class="btn-ghost"></button>' : ''}
             ${d.trailer ? '<button id="detail-trailer" class="btn-ghost">▶ Tráiler</button>' : ''}
           </div>
         </div>
@@ -883,14 +958,24 @@ function renderDetail (d) {
         </div>
         <div id="episodes-list" class="episodes-list"></div>
       </div>` : ''}
-    <div class="detail-block">
-      <h3 class="row-title" id="sources-title">Fuentes</h3>
+    <div class="detail-block ${d.type === 'series' ? 'hidden' : ''}" id="sources-block">
+      <h3 class="row-title" id="sources-title">Enlaces</h3>
       <p id="detail-sources-status" class="status"></p>
       <div id="detail-sources-loader" class="loader hidden"><span></span><span></span><span></span></div>
       <div id="detail-sources" class="results-grid"></div>
     </div>
   `
 
+  updatePlayButton()
+  $('detail-play').addEventListener('click', () => playBest(d.type === 'series' ? DETAIL.point : undefined))
+  const seenBtn = $('detail-watched')
+  if (seenBtn) {
+    seenBtn.addEventListener('click', () => {
+      const p = progOf('movie', d.tmdbId)
+      setWatched([{ type: 'movie', tmdbId: d.tmdbId, name: d.title, poster: d.poster }], !(p && p.watched))
+      updatePlayButton()
+    })
+  }
   $('detail-back').addEventListener('click', () => switchView(PREV_VIEW || 'discover'))
   $('detail-fav').addEventListener('click', async () => {
     await toggleFavorite({
@@ -903,7 +988,7 @@ function renderDetail (d) {
         rating: d.rating != null ? String(d.rating) : ''
       }
     })
-    $('detail-fav').textContent = FAV_IDS.has(favIdVal) ? '❤ En favoritos' : '♡ Añadir a favoritos'
+    $('detail-fav').textContent = FAV_IDS.has(favIdVal) ? '✓ En mi lista' : '＋ Mi lista'
   })
   const trailerBtn = $('detail-trailer')
   if (trailerBtn) {
@@ -917,47 +1002,255 @@ function renderDetail (d) {
   }
 }
 
+// Capítulos ya EMITIDOS por temporada: TMDB cuenta también los anunciados
+let SERIES_EPISODES = {}
+function airedOf (d) {
+  const last = d.lastEpisode
+  const out = {}
+  for (const s of d.seasons || []) {
+    if (last && s.season > last.season) continue
+    out[s.season] = last && s.season === last.season ? Math.min(s.episodes, last.episode) : s.episodes
+  }
+  return out
+}
+
+const progOf = (type, tmdbId, season, episode) => {
+  const key = H.keyOf(type, tmdbId, season, episode)
+  return MY.progress.find((p) => p.key === key) || null
+}
+
+// Por qué capítulo va una serie: el que esté a medias, el siguiente al último
+// visto, o el primero.
+function seriesPoint (d) {
+  const eps = SERIES_EPISODES[d.tmdbId] || airedOf(d)
+  const last = MY.progress.find((p) => p.titleId === 'series:' + d.tmdbId && !H.isBlank(p))
+  const first = { season: d.seasons[0].season, episode: 1 }
+  if (!last) return first
+  if (H.inProgress(last)) return { season: last.season, episode: last.episode }
+  return H.nextEpisode(eps, last.season, last.episode) || first
+}
+
+// El botón grande dice exactamente qué va a poner
+function updatePlayButton () {
+  const b = $('detail-play')
+  if (!b || !DETAIL) return
+  const at = DETAIL.type === 'series' ? DETAIL.point : null
+  b.classList.toggle('hidden', DETAIL.type === 'series' && !at)
+  if (DETAIL.type === 'series' && !at) return
+  const p = progOf(DETAIL.type, DETAIL.tmdbId, at && at.season, at && at.episode)
+  const mid = p && H.inProgress(p)
+  b.innerHTML = `${PLAY_ICON}<span>${mid ? 'Seguir viendo' : p && p.watched ? 'Ver otra vez' : 'Ver'}${at ? ` T${at.season} E${at.episode}` : ''}</span>`
+  const bar = $('detail-progress')
+  bar.classList.toggle('hidden', !mid)
+  if (mid) {
+    const left = p.duration ? Math.max(1, Math.round((p.duration - p.position) / 60)) : 0
+    bar.innerHTML = `<div class="continue-bar"><div style="width:${p.duration ? Math.round(p.position / p.duration * 100) : 0}%"></div></div><span>${left ? `Quedan ${left} min` : ''}</span>`
+  }
+  const w = $('detail-watched')
+  if (w) w.textContent = p && p.watched ? '✓ Vista' : 'Marcar como vista'
+}
+
+// Marca o desmarca como visto. Desmarcar deja una marca vacía con fecha, para que
+// otro aparato no lo vuelva a poner al sincronizar.
+function setWatched (list, on) {
+  const now = new Date().toISOString()
+  saveEntries(list.map(({ type, tmdbId, season, episode, name, poster }) => {
+    const prev = progOf(type, tmdbId, season, episode)
+    return {
+      key: H.keyOf(type, tmdbId, season, episode),
+      titleId: H.titleIdOf(type, tmdbId, season),
+      tmdbId,
+      type,
+      ...(season > 0 ? { season, episode } : {}),
+      name: name || (prev && prev.name) || '',
+      poster: poster || (prev && prev.poster) || null,
+      position: 0,
+      duration: (prev && prev.duration) || 0,
+      watched: on,
+      updatedAt: now
+    }
+  }))
+}
+
+const today = () => new Date().toISOString().slice(0, 10)
+
 async function selectSeason (n) {
   if (!DETAIL) return
-  DETAIL.season = n
+  const detail = DETAIL
+  detail.season = n
   const chips = $('season-chips')
   if (chips) chips.querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', Number(c.dataset.season) === n))
   const list = $('episodes-list')
-  list.innerHTML = '<div class="loader"><span></span><span></span><span></span></div>'
+  list.innerHTML = '<div class="skeleton-row"></div>'.repeat(4)
   try {
     const params = MY.settings.language ? '?lang=' + encodeURIComponent(MY.settings.language) : ''
-    const res = await api(`/api/title/series/${DETAIL.tmdbId}/season/${n}` + params)
+    const res = await api(`/api/title/series/${detail.tmdbId}/season/${n}` + params)
     const data = await res.json()
     if (!res.ok || !data.success) throw new Error(data.error || 'No se pudieron cargar los episodios.')
-    list.innerHTML = data.episodes.map((e) => `
-      <button class="episode-row" data-ep="${e.episode}">
-        ${e.still ? `<img class="episode-still" loading="lazy" src="${escapeHtml(e.still)}" alt="" />` : '<div class="episode-still ph">🎬</div>'}
-        <div class="episode-info">
-          <span class="episode-name">${e.episode}. ${escapeHtml(e.name)}${e.rating ? ` <span class="episode-rating">⭐ ${e.rating}</span>` : ''}</span>
-          <span class="episode-overview">${escapeHtml(e.overview)}</span>
-        </div>
-        <span class="episode-cta">Fuentes ›</span>
-      </button>`).join('') || '<p class="empty">Esta temporada no tiene episodios listados.</p>'
-    list.querySelectorAll('.episode-row').forEach((r) => r.addEventListener('click', () => {
-      list.querySelectorAll('.episode-row').forEach((x) => x.classList.toggle('active', x === r))
-      loadDetailSources({ season: n, episode: Number(r.dataset.ep) })
-    }))
+    if (DETAIL !== detail || detail.season !== n) return // ya se ha cambiado de sitio
+    detail.episodes = data.episodes
+    renderEpisodes()
   } catch (err) {
-    list.innerHTML = `<p class="empty">${escapeHtml(err.message)}</p>`
+    if (DETAIL === detail) list.innerHTML = `<p class="empty">${escapeHtml(err.message)}</p>`
   }
 }
 
+function renderEpisodes () {
+  const list = $('episodes-list')
+  if (!list || !DETAIL || !DETAIL.episodes) return
+  const d = DETAIL
+  const n = d.season
+  list.innerHTML = d.episodes.map((e) => {
+    const p = progOf('series', d.tmdbId, n, e.episode)
+    const upcoming = e.airDate && e.airDate > today()
+    const pct = p && H.inProgress(p) && p.duration ? Math.round(p.position / p.duration * 100) : 0
+    const here = d.point && d.point.season === n && d.point.episode === e.episode
+    return `
+      <div class="episode-row ${here ? 'active' : ''} ${p && p.watched && !pct ? 'seen' : ''}" data-ep="${e.episode}">
+        <button class="episode-main" ${upcoming ? 'disabled' : ''} aria-label="Ver el capítulo ${e.episode}">
+          <span class="episode-shot">
+            ${e.still ? `<img loading="lazy" src="${escapeHtml(e.still)}" alt="" />` : ''}
+            <span class="poster-play">${PLAY_ICON}</span>
+            ${pct ? `<span class="shot-bar"><i style="width:${pct}%"></i></span>` : ''}
+          </span>
+          <span class="episode-info">
+            <span class="episode-name">${e.episode}. ${escapeHtml(e.name)}</span>
+            <span class="episode-overview">${upcoming ? 'Se estrena el ' + escapeHtml(e.airDate.split('-').reverse().join('/')) : escapeHtml(e.overview)}</span>
+          </span>
+        </button>
+        ${upcoming ? '' : `
+        <span class="episode-tools">
+          <button class="btn-icon" data-seen title="${p && p.watched ? 'Quitar de vistos' : 'Marcar como visto'}" aria-pressed="${!!(p && p.watched)}">✓</button>
+          <button class="btn-icon" data-links title="Elegir enlace">☰</button>
+        </span>`}
+      </div>`
+  }).join('') || '<p class="empty">Esta temporada no tiene episodios listados.</p>'
+  list.querySelectorAll('.episode-row').forEach((r) => {
+    const episode = Number(r.dataset.ep)
+    r.querySelector('.episode-main').addEventListener('click', () => playBest({ season: n, episode }))
+    const seen = r.querySelector('[data-seen]')
+    if (!seen) return
+    seen.addEventListener('click', () => {
+      const p = progOf('series', d.tmdbId, n, episode)
+      setWatched([{ type: 'series', tmdbId: d.tmdbId, season: n, episode, name: d.title, poster: d.poster }], !(p && p.watched))
+      d.point = seriesPoint(d)
+      renderEpisodes()
+      updatePlayButton()
+    })
+    r.querySelector('[data-links]').addEventListener('click', () => {
+      loadDetailSources({ season: n, episode, scroll: true })
+    })
+  })
+}
+
+// ---- Darle a Ver y que se vea ----
+// Prueba los mejores enlaces, uno detrás de otro, hasta que uno está listo. Elegir
+// enlace a mano sigue estando, pero ya no es obligatorio.
+const lastKey = (d) => `tcv_last_${d.type}_${d.tmdbId}`
+let playToken = 0
+
+function rankStreams (streams, d) {
+  let last = {}
+  try { last = JSON.parse(localStorage.getItem(lastKey(d)) || '{}') } catch {}
+  const pref = MY.settings.sourceLang || 'es-ES'
+  const score = (s) =>
+    (last.hash && s.infoHash === last.hash ? 2000 : 0) +
+    (s.lang === (last.lang || pref) ? 420 : s.lang === pref ? 400 : s.lang === 'multi' ? 200 : s.lang ? 0 : 60) +
+    // 1080p antes que 4K: pesa la cuarta parte y el navegador puede con él
+    ({ '1080p': 110, '720p': 90, '4K': 40, '480p': 30 }[s.quality] || 0) +
+    Math.min(60, Math.log2(1 + (s.seeders || 0)) * 8)
+  return [...streams].sort((a, b) => score(b) - score(a))
+}
+
+async function playBest (at) {
+  if (!DETAIL) return
+  if (!RD.configured) { toast('Conecta tu cuenta de Real-Debrid en Ajustes para poder ver.', true); return }
+  const d = DETAIL
+  const token = ++playToken
+  const b = $('detail-play')
+  const say = (t) => { if (b && token === playToken) { b.disabled = true; b.innerHTML = `<span class="spin"></span><span>${escapeHtml(t)}</span>` } }
+  const where = at ? { season: at.season, episode: at.episode } : {}
+  try {
+    say('Buscando…')
+    const streams = await loadDetailSources(where)
+    if (token !== playToken || DETAIL !== d) return
+    if (!streams || !streams.length) throw new Error('No hay enlaces para esto ahora mismo.')
+    const ctx = currentPlayCtx()
+    const epCtx = EPISODE_CTX
+    let waiting = null
+    for (const s of rankStreams(streams, d).slice(0, 6)) {
+      say('Preparando…')
+      const r = await rdStream(s, where).catch((err) => ({ error: err.message }))
+      if (token !== playToken || DETAIL !== d) return
+      if (r.ready) { remember(d, s); startPlayer(r, ctx, epCtx); return }
+      if (r.pick) { pickFile(s, r.pick, ctx, epCtx, d); return }
+      if (r.error && /token|premium/i.test(r.error)) throw new Error(r.error)
+      if (!r.error) waiting = waiting || r
+    }
+    throw new Error(waiting
+      ? `Real-Debrid lo está bajando a sus servidores (${Math.round(waiting.progress)}%). Prueba en un rato.`
+      : 'Ninguno de los mejores enlaces funciona. Elige otro de la lista.')
+  } catch (err) {
+    if (token === playToken) toast(err.message, true)
+  } finally {
+    if (token === playToken) { if (b) b.disabled = false; updatePlayButton() }
+  }
+}
+
+const remember = (d, s) => {
+  try { localStorage.setItem(lastKey(d), JSON.stringify({ hash: s.infoHash, quality: s.quality, lang: s.lang })) } catch {}
+}
+
+async function rdStream (s, extra = {}) {
+  const res = await api('/api/rd/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ magnet: s.url, fileIdx: s.fileIdx, ...extra })
+  })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.error || 'Error con Real-Debrid')
+  return data
+}
+
+function startPlayer (r, ctx, epCtx) {
+  openPlayerDirect(r.url, ctx ? ctx.name + (ctx.episode > 0 ? ` · T${ctx.season} E${ctx.episode}` : '') : r.filename, null, ctx)
+  PLAYING_EPISODE = epCtx
+}
+
+// Un pack en el que no está claro cuál es: se elige y se pide solo ese.
+function pickFile (s, files, ctx, epCtx, d) {
+  const box = $('pick-overlay')
+  $('pick-list').innerHTML = files.map((f) =>
+    `<button class="pick-row" data-id="${f.id}"><span>${escapeHtml(f.name.split('/').pop())}</span><small>${fmtBytes(f.bytes)}</small></button>`).join('')
+  box.classList.remove('hidden')
+  $('pick-list').querySelector('button').focus()
+  $('pick-list').querySelectorAll('button').forEach((b) => b.addEventListener('click', async () => {
+    b.classList.add('loading')
+    try {
+      const r = await rdStream(s, { fileId: Number(b.dataset.id) })
+      if (!r.ready) { toast('Real-Debrid lo está sacando del pack. Prueba en un momento.'); return }
+      if (d) remember(d, s)
+      startPlayer(r, ctx, epCtx)
+    } catch (err) { toast(err.message, true) } finally { box.classList.add('hidden') }
+  }))
+}
+$('pick-close').addEventListener('click', () => $('pick-overlay').classList.add('hidden'))
+$('pick-overlay').addEventListener('click', (e) => { if (e.target === $('pick-overlay')) $('pick-overlay').classList.add('hidden') })
+
 // Busca torrents para la película o para un episodio concreto y los pinta
 // en la sección "Fuentes" de la ficha (botones Ver / Descargar / RD).
-async function loadDetailSources ({ season, episode } = {}) {
+async function loadDetailSources ({ season, episode, scroll } = {}) {
   const el = $('detail-sources')
   if (!el || !DETAIL) return
   const st = $('detail-sources-status')
   const ld = $('detail-sources-loader')
-  $('sources-title').textContent = episode ? `Fuentes · T${season} E${episode}` : 'Fuentes'
+  const detail = DETAIL
+  $('sources-block').classList.remove('hidden')
+  if (scroll) $('sources-title').scrollIntoView({ behavior: 'smooth', block: 'start' })
+  $('sources-title').textContent = episode ? `Enlaces · T${season} E${episode}` : 'Enlaces'
   // Contexto para "siguiente episodio" en el reproductor
   EPISODE_CTX = episode
-    ? { tmdbId: DETAIL.tmdbId, query: DETAIL.originalTitle || DETAIL.title, title: DETAIL.title, season, episode, seasons: DETAIL.seasons || [] }
+    ? { tmdbId: DETAIL.tmdbId, query: DETAIL.originalTitle || DETAIL.title, title: DETAIL.title, poster: DETAIL.poster || null, season, episode, episodes: airedOf(DETAIL) }
     : null
   st.textContent = ''
   st.classList.remove('error')
@@ -970,14 +1263,16 @@ async function loadDetailSources ({ season, episode } = {}) {
   try {
     const res = await api('/api/search?' + params.toString())
     const data = await res.json()
-    if (!res.ok || !data.success) throw new Error(data.error || 'No se pudieron cargar las fuentes.')
-    if (!data.streams.length) { st.textContent = 'Sin fuentes disponibles.'; return }
-    el.innerHTML = sortStreamsByLang(data.streams).map(resultCardHtml).join('')
-    wireResultActions(el)
-    let msg = `${data.streams.length} fuentes`
+    if (DETAIL !== detail) return null
+    if (!res.ok || !data.success) throw new Error(data.error || 'No se pudieron cargar los enlaces.')
+    if (!data.streams.length) { st.textContent = 'No hay enlaces por ahora.'; return [] }
+    const sorted = rankStreams(data.streams, detail)
+    el.innerHTML = sorted.map(resultCardHtml).join('')
+    wireResultActions(el, sorted, { season, episode })
+    let msg = `${data.streams.length} enlaces, los mejores primero`
     if (data.warnings) msg += ' · aviso: ' + data.warnings.join(', ')
     st.textContent = msg
-    if (episode) $('sources-title').scrollIntoView({ behavior: 'smooth', block: 'start' })
+    return sorted
   } catch (err) {
     st.classList.add('error')
     st.textContent = err.message
@@ -989,12 +1284,15 @@ async function loadDetailSources ({ season, episode } = {}) {
 // ===================== Vista Favoritos =====================
 function renderFavoritesView () {
   const el = $('favorites-grid')
-  if (!MY.favorites.length) {
-    el.innerHTML = '<p class="empty">Aún no tienes favoritos.<br>Marca el ❤ de cualquier póster en <b>Descubrir</b> para guardarlo aquí.</p>'
-    return
-  }
-  el.innerHTML = MY.favorites.map(posterCardHtml).join('')
+  el.innerHTML = MY.favorites.length
+    ? MY.favorites.map(posterCardHtml).join('')
+    : '<p class="empty">Aquí sale lo que guardes con <b>＋ Mi lista</b>.</p>'
   wirePosterCards(el)
+  const seen = $('history-grid')
+  const list = H ? H.titles(MY.progress).slice(0, 60) : []
+  $('history-title').classList.toggle('hidden', !list.length)
+  seen.innerHTML = list.map((p) => posterCardHtml({ tmdbId: p.tmdbId, type: p.type, title: p.name, poster: p.poster })).join('')
+  wirePosterCards(seen)
 }
 
 // ===================== Recomendaciones =====================
@@ -1004,7 +1302,7 @@ async function loadRecommendations () {
   // Semillas: favoritos con tmdbId + títulos vistos, los más recientes primero
   const seeds = []
   for (const f of MY.favorites) { const w = widOf(f); if (w) seeds.push(w) }
-  for (const w of watchedWids()) seeds.push(w)
+  for (const p of H.titles(MY.progress)) seeds.push(p.titleId)
   const unique = [...new Set(seeds)].slice(0, 6)
   if (!unique.length) { el.innerHTML = ''; return }
   try {
@@ -1136,7 +1434,12 @@ async function toggleFavorite (card) {
       })
     }
   } catch {}
-  cloudSave()
+  // Solo ESTE cambio, sobre lo que haya ahora en la nube
+  const fav = MY.favorites.find((f) => f.id === id)
+  cloudEdit((st) => {
+    const rest = st.favorites.filter((f) => f.id !== id)
+    return { favorites: fav ? [fav, ...rest] : rest }
+  })
   renderMyList()
   refreshFavHearts()
   if (CURRENT_VIEW === 'favorites') renderFavoritesView()
@@ -1194,6 +1497,8 @@ searchForm.addEventListener('submit', async (e) => {
   e.preventDefault()
   const query = searchInput.value.replace(/<[^>]*>/g, '').trim()
   if (!query) { searchStatus('Escribe algo para buscar.', true); return }
+  DETAIL = null // una búsqueda libre no es del último título abierto
+  EPISODE_CTX = null
   // El contexto de título (para marcar "visto") solo vale si la búsqueda no cambió
   if (SEARCH_CONTEXT && SEARCH_CONTEXT.title !== query) SEARCH_CONTEXT = null
 
@@ -1214,6 +1519,7 @@ searchForm.addEventListener('submit', async (e) => {
     const data = await res.json()
     if (!res.ok || !data.success) throw new Error(data.error || 'No se pudo completar la búsqueda.')
     LAST_RESULTS = data.streams
+    LAST_WHERE = { season: data.season, episode: data.episode }
     QUALITY_FILTER = 'all'
     renderQualityFilters(data.streams)
     renderResults(data.streams)
@@ -1262,19 +1568,21 @@ function resultCardHtml (s, i) {
       </div>
       <div class="result-actions">
         ${RD.configured
-          ? `<button class="btn-rd" data-magnet="${escapeHtml(s.url)}">▶ Ver</button>
-        <button class="btn-rd-dl" data-magnet="${escapeHtml(s.url)}">⬇ Descargar</button>`
+          ? `<button class="btn-rd" data-i="${i}">▶ Ver</button>
+        <button class="btn-rd-dl" data-i="${i}">⬇ Descargar</button>`
           : '<span class="badge warn">Conecta Real-Debrid en Ajustes para ver o descargar</span>'}
         <button class="btn-copy" data-magnet="${escapeHtml(s.url)}" title="Copiar magnet">📋</button>
       </div>
     </div>`
 }
 
-function wireResultActions (root) {
+// `where` = { season, episode } del capítulo que se busca, para dar con su archivo
+// dentro de un pack.
+function wireResultActions (root, streams, where) {
   root.querySelectorAll('.btn-rd').forEach((b) =>
-    b.addEventListener('click', () => rdWatch(b.dataset.magnet, b)))
+    b.addEventListener('click', () => rdWatch(streams[b.dataset.i], where, b)))
   root.querySelectorAll('.btn-rd-dl').forEach((b) =>
-    b.addEventListener('click', () => rdDownload(b.dataset.magnet, b)))
+    b.addEventListener('click', () => rdDownload(streams[b.dataset.i], where, b)))
   root.querySelectorAll('.btn-copy').forEach((b) =>
     b.addEventListener('click', () => copyMagnet(b.dataset.magnet, b)))
 }
@@ -1282,8 +1590,9 @@ function wireResultActions (root) {
 function renderResults (streams) {
   const filtered = QUALITY_FILTER === 'all' ? streams : streams.filter((s) => s.quality === QUALITY_FILTER)
   if (!filtered.length) { searchResults.innerHTML = '<p class="empty">No hay resultados con ese filtro.</p>'; return }
-  searchResults.innerHTML = sortStreamsByLang(filtered).map(resultCardHtml).join('')
-  wireResultActions(searchResults)
+  const sorted = sortStreamsByLang(filtered)
+  searchResults.innerHTML = sorted.map(resultCardHtml).join('')
+  wireResultActions(searchResults, sorted, LAST_WHERE)
 }
 
 // Contexto del título en curso, para guardar el progreso por título (igual que
@@ -1302,23 +1611,24 @@ function currentPlayCtx () {
   }
 }
 
-// "⚡ RD": Real-Debrid convierte el magnet en un stream HTTPS directo
-async function rdWatch (magnet, btn) {
+// Ver un enlace elegido a mano
+async function rdWatch (s, where, btn) {
+  // Se apunta ANTES de esperar: entretanto se puede abrir otra ficha
+  const ctx = currentPlayCtx()
+  const epCtx = EPISODE_CTX
+  const d = DETAIL
   btn.disabled = true
   const old = btn.textContent
-  btn.textContent = '⚡ Preparando…'
+  btn.textContent = 'Preparando…'
   try {
-    const res = await api('/api/rd/stream', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ magnet })
-    })
-    const data = await res.json()
-    if (!res.ok) throw new Error(data.error || 'Error con Real-Debrid')
-    if (!data.ready) {
-      toast(`Real-Debrid lo está descargando en sus servidores (${Math.round(data.progress || 0)}%). Vuelve a pulsar ⚡ en un rato.`)
+    const r = await rdStream(s, where)
+    if (r.pick) { pickFile(s, r.pick, ctx, epCtx, d); return }
+    if (!r.ready) {
+      toast(`Real-Debrid lo está bajando a sus servidores (${Math.round(r.progress || 0)}%). Vuelve a probar en un rato.`)
       return
     }
-    openPlayerDirect(data.url, data.filename, null, currentPlayCtx())
-    PLAYING_EPISODE = EPISODE_CTX // para ofrecer "siguiente episodio" al acabar
+    if (d) remember(d, s)
+    startPlayer(r, ctx, epCtx)
   } catch (err) {
     toast(err.message, true)
   } finally {
@@ -1329,20 +1639,21 @@ async function rdWatch (magnet, btn) {
 
 // "⚡ Descargar RD": el servidor baja el archivo a disco desde el enlace
 // directo de Real-Debrid (queda en la carpeta de descargas, como en Android)
-async function rdDownload (magnet, btn) {
+async function rdDownload (s, where, btn) {
   btn.disabled = true
   const old = btn.textContent
-  btn.textContent = '⚡ Preparando…'
+  btn.textContent = 'Preparando…'
   try {
     const res = await api('/api/rd/download', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ magnet, title: currentPlayCtx() })
+      body: JSON.stringify({ magnet: s.url, fileIdx: s.fileIdx, ...where, title: currentPlayCtx() })
     })
     const data = await res.json()
     if (!res.ok) throw new Error(data.error || 'Error con Real-Debrid')
+    if (data.pick) { toast('Este pack trae varios vídeos: dale a Ver para elegir uno.'); return }
     if (!data.ready) {
-      toast(`Real-Debrid lo está descargando en sus servidores (${Math.round(data.progress || 0)}%). Vuelve a pulsar ⚡ en un rato.`)
+      toast(`Real-Debrid lo está bajando a sus servidores (${Math.round(data.progress || 0)}%). Vuelve a probar en un rato.`)
       return
     }
     btn.textContent = '✓ Descargando'
@@ -1352,7 +1663,7 @@ async function rdDownload (magnet, btn) {
   } catch (err) {
     toast(err.message, true)
   } finally {
-    if (btn.textContent === '⚡ Preparando…') { btn.disabled = false; btn.textContent = old }
+    if (btn.textContent === 'Preparando…') { btn.disabled = false; btn.textContent = old }
   }
 }
 
@@ -1390,24 +1701,20 @@ function saveProgress () {
   const position = player.currentTime
   if (!position || position < 5) return
   const duration = isFinite(player.duration) ? player.duration : 0
-  const body = {
-    tmdbId: PLAYING.tmdbId,
-    type: PLAYING.type,
-    season: PLAYING.season,
-    episode: PLAYING.episode,
-    name: PLAYING.name,
-    poster: PLAYING.poster,
-    position,
-    duration
-  }
-  api('/api/me/progress', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
-  }).then((r) => (r.ok ? r.json() : null)).then((d) => {
-    if (d && d.progress) {
-      MY.progress = [d.progress, ...MY.progress.filter((p) => p.key !== d.progress.key)]
-      cloudSave()
-    }
-  }).catch(() => {})
+  const { tmdbId, type, season, episode, name, poster } = PLAYING
+  const prev = progOf(type, tmdbId, season, episode)
+  saveEntries([H.advance(prev, {
+    key: H.keyOf(type, tmdbId, season, episode),
+    titleId: H.titleIdOf(type, tmdbId, season),
+    tmdbId,
+    type,
+    ...(season > 0 ? { season, episode: episode > 0 ? episode : 1 } : {}),
+    name,
+    poster,
+    position: Math.round(position),
+    duration: Math.round(duration),
+    updatedAt: new Date().toISOString()
+  })])
 }
 
 player.addEventListener('timeupdate', () => {
@@ -1417,33 +1724,45 @@ player.addEventListener('timeupdate', () => {
 })
 player.addEventListener('pause', () => { if (PLAYING) saveProgress() })
 
-// ---- Siguiente episodio (como en la app Android) ----
-// Calcula el episodio siguiente usando el nº de episodios por temporada de la
-// ficha; al acabar una temporada salta a la primera de la siguiente.
+// ---- Siguiente capítulo ----
 function nextEpisodeOf (ctx) {
-  if (!ctx) return null
-  const seasons = ctx.seasons || []
-  const cur = seasons.find((s) => s.season === ctx.season)
-  if (cur && ctx.episode < cur.episodes) return { ...ctx, episode: ctx.episode + 1 }
-  const later = seasons.filter((s) => s.season > ctx.season).sort((a, b) => a.season - b.season)[0]
-  if (later) return { ...ctx, season: later.season, episode: 1 }
-  return null
+  const n = ctx && H.nextEpisode(ctx.episodes || {}, ctx.season, ctx.episode)
+  return n ? { ...ctx, ...n } : null
 }
 
-player.addEventListener('ended', () => {
-  if (PLAYING) saveProgress()
+let nextTimer = null
+function showNext (countdown) {
   const next = nextEpisodeOf(PLAYING_EPISODE)
   const btn = $('player-next')
-  if (!next) { btn.classList.add('hidden'); return }
-  btn.textContent = `▶ Siguiente: T${next.season} E${next.episode}`
+  if (!next) return
+  const label = `▶ Siguiente: T${next.season} E${next.episode}`
   btn.disabled = false
   btn.classList.remove('hidden')
+  if (!countdown) { btn.textContent = label; return }
+  let left = 6
+  clearInterval(nextTimer)
+  const tick = () => {
+    btn.textContent = `${label} (${left})`
+    if (left-- === 0) { clearInterval(nextTimer); btn.click() }
+  }
+  tick()
+  nextTimer = setInterval(tick, 1000)
+}
+// Aparece en los créditos, sin esperar a que acaben
+player.addEventListener('timeupdate', () => {
+  if (player.duration > 300 && player.duration - player.currentTime < 40 && $('player-next').classList.contains('hidden')) showNext(false)
+})
+player.addEventListener('ended', () => { saveProgress(); showNext(true) })
+player.addEventListener('error', () => {
+  if (!player.getAttribute('src')) return
+  playerNote.textContent = 'El navegador no puede con este vídeo (suele ser el formato o el audio Dolby). Prueba otro enlace.'
 })
 
 $('player-next').addEventListener('click', async () => {
   const next = nextEpisodeOf(PLAYING_EPISODE)
   if (!next) return
   const btn = $('player-next')
+  clearInterval(nextTimer)
   btn.disabled = true
   btn.textContent = `Buscando T${next.season} E${next.episode}…`
   try {
@@ -1456,19 +1775,20 @@ $('player-next').addEventListener('click', async () => {
     if (!res.ok || !data.success || !data.streams.length) {
       throw new Error('No hay fuentes para el siguiente episodio.')
     }
-    const stream = sortStreamsByLang(data.streams)[0] // la mejor fuente
-    if (!RD.configured) throw new Error('Conecta Real-Debrid en Ajustes para el siguiente episodio.')
-    const r = await api('/api/rd/stream', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ magnet: stream.url })
-    })
-    const d = await r.json()
-    if (!r.ok) throw new Error(d.error || 'Error de Real-Debrid')
-    if (!d.ready) throw new Error(`Real-Debrid lo está preparando (${Math.round(d.progress || 0)}%). Inténtalo en un momento.`)
-    openPlayerDirect(d.url, `${next.title} · T${next.season} E${next.episode}`, null, {
-      tmdbId: next.tmdbId, type: 'series', season: next.season, episode: next.episode,
-      name: next.title, poster: next.poster
-    })
-    PLAYING_EPISODE = next
+    if (!RD.configured) throw new Error('Conecta Real-Debrid en Ajustes para el siguiente capítulo.')
+    const d = { type: 'series', tmdbId: next.tmdbId }
+    const where = { season: next.season, episode: next.episode }
+    let r = null
+    for (const s of rankStreams(data.streams, d).slice(0, 5)) {
+      r = await rdStream(s, where).catch(() => null)
+      if (r && r.ready) { remember(d, s); break }
+    }
+    if (overlay.classList.contains('hidden')) return // se ha cerrado mientras tanto
+    if (!r || !r.ready) throw new Error('El siguiente capítulo todavía no está listo en Real-Debrid. Prueba en un rato.')
+    saveProgress()
+    startPlayer(r, {
+      tmdbId: next.tmdbId, type: 'series', season: next.season, episode: next.episode, name: next.title, poster: next.poster
+    }, next)
     EPISODE_CTX = next
   } catch (err) {
     toast(err.message, true)
@@ -1481,6 +1801,7 @@ $('player-next').addEventListener('click', async () => {
 function openPlayerDirect (url, title, note, ctx) {
   playerTitle.textContent = title || 'Vídeo'
   playerSubs.innerHTML = ''
+  clearInterval(nextTimer)
   PLAYING_EPISODE = null // quien conozca el episodio lo fija tras abrir
   $('player-next').classList.add('hidden')
 
@@ -1498,12 +1819,8 @@ function openPlayerDirect (url, title, note, ctx) {
 
   // Reanudar donde se quedó (ignora posiciones triviales o ya "vistas")
   if (PLAYING) {
-    const key = PLAYING.type === 'series' && PLAYING.season > 0
-      ? `series:${PLAYING.tmdbId}:${PLAYING.season}:${PLAYING.episode > 0 ? PLAYING.episode : 1}`
-      : `movie:${PLAYING.tmdbId}`
-    const saved = MY.progress.find((p) => p.key === key)
-    if (saved && !saved.watched && saved.position > 20 &&
-        (!saved.duration || saved.position / saved.duration < 0.95)) {
+    const saved = progOf(PLAYING.type, PLAYING.tmdbId, PLAYING.season, PLAYING.episode)
+    if (saved && H.inProgress(saved)) {
       const target = saved.position
       player.addEventListener('loadedmetadata', function seekOnce () {
         player.removeEventListener('loadedmetadata', seekOnce)
@@ -1521,12 +1838,24 @@ function openPlayerDirect (url, title, note, ctx) {
 
 function closePlayer () {
   saveProgress()
+  clearInterval(nextTimer)
   PLAYING = null
   overlay.classList.add('hidden')
   player.pause()
   player.removeAttribute('src')
   player.load()
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+  // La ficha se pone al día con lo que se acaba de ver
+  if (CURRENT_VIEW === 'detail' && DETAIL) {
+    if (DETAIL.type === 'series' && DETAIL.seasons) {
+      DETAIL.point = seriesPoint(DETAIL)
+      if (DETAIL.point.season !== DETAIL.season) selectSeason(DETAIL.point.season)
+      else renderEpisodes()
+    }
+    updatePlayButton()
+  }
 }
+window.addEventListener('pagehide', () => { if (PLAYING) saveProgress() })
 $('player-close').addEventListener('click', closePlayer)
 overlay.addEventListener('click', (e) => { if (e.target === overlay) closePlayer() })
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !overlay.classList.contains('hidden')) closePlayer() })
@@ -1563,56 +1892,59 @@ function updateGlobalStats () {
 // se eligen las fuentes) en el episodio correcto, igual que la app Android.
 let lastContinueHtml = ''
 
+const continueList = () => H ? H.continueItems(MY.progress, (id) => SERIES_EPISODES[id] || null).slice(0, 20) : []
+
+// Para ofrecer el capítulo siguiente hay que saber cuántos hay emitidos
+async function loadContinueEpisodes () {
+  if (!CONFIG.catalogs) return
+  const ids = H.titles(MY.progress).filter((p) => p.type === 'series' && p.watched && !p.hidden).map((p) => p.tmdbId)
+    .filter((id) => !SERIES_EPISODES[id]).slice(0, 12)
+  await Promise.all(ids.map(async (id) => {
+    try {
+      const d = await (await api('/api/title/series/' + id)).json()
+      if (d.success) SERIES_EPISODES[id] = airedOf(d)
+    } catch {}
+  }))
+  if (ids.length) renderContinueRow()
+}
+
 function renderContinueRow () {
   const el = $('continue-row')
   if (!el) return
-  const items = MY.progress
-    .filter((p) => !p.watched && p.position > 20 && (!p.duration || p.position / p.duration < 0.95))
-    .slice(0, 12)
-  let html = ''
-  if (items.length) {
-    html = '<h3 class="row-title">Continuar viendo</h3><div class="continue-list">' + items.map((p) => {
-      const pct = p.duration ? Math.min(100, Math.round(p.position / p.duration * 100)) : 0
-      const ep = p.season > 0 ? ` · T${p.season} E${p.episode || 1}` : ''
+  const items = continueList()
+  const html = items.length
+    ? '<div class="catalog-row"><h3 class="catalog-head">Seguir viendo</h3><div class="poster-row">' + items.map(({ prog: p, season, episode, isNext }) => {
+      const pct = !isNext && p.duration ? Math.min(100, Math.round(p.position / p.duration * 100)) : 0
+      const left = pct ? Math.max(1, Math.round((p.duration - p.position) / 60)) : 0
+      const sub = [season > 0 ? `T${season} E${episode}` : '', isNext ? 'Siguiente' : left ? `Quedan ${left} min` : ''].filter(Boolean).join(' · ')
       return `
-        <div class="continue-card">
-          <div class="continue-info">
-            <span class="continue-name">${escapeHtml(p.name || 'Vídeo')}${ep}</span>
-            <span class="continue-meta">${fmtTime(p.position)}${p.duration ? ` / ${fmtTime(p.duration)} · ${pct}%` : ''}</span>
-            <div class="continue-bar"><div style="width:${pct}%"></div></div>
-          </div>
-          <div class="continue-actions">
-            <button class="btn-play" data-resume="${escapeHtml(p.key)}">▶ Reanudar</button>
-            <button class="btn-icon danger" data-forget="${escapeHtml(p.key)}" title="Quitar de continuar viendo">✕</button>
-          </div>
+        <div class="poster-card continue" data-key="${escapeHtml(p.key)}">
+          <button class="poster-img" data-resume aria-label="Seguir viendo ${escapeHtml(p.name)}">
+            ${p.poster ? `<img loading="lazy" src="${escapeHtml(p.poster)}" alt="" />` : `<span class="poster-ph">${escapeHtml(p.name)}</span>`}
+            <span class="poster-play">${PLAY_ICON}</span>
+            <span class="shot-bar"><i style="width:${pct}%"></i></span>
+          </button>
+          <button class="poster-x" data-forget title="Quitar de aquí" aria-label="Quitar de aquí">✕</button>
+          <span class="poster-meta">
+            <span class="poster-title">${escapeHtml(p.name || 'Vídeo')}</span>
+            <span class="poster-year">${sub}</span>
+          </span>
         </div>`
-    }).join('') + '</div>'
-  }
-  if (html !== lastContinueHtml) {
-    lastContinueHtml = html
-    el.innerHTML = html
-    el.querySelectorAll('[data-resume]').forEach((b) => b.addEventListener('click', () => resumeFromProgress(b.dataset.resume)))
-    el.querySelectorAll('[data-forget]').forEach((b) => b.addEventListener('click', () => forgetProgress(b.dataset.forget)))
-  }
-}
-
-// Reanudar: abre la ficha del título (y su episodio) para elegir fuente. El
-// reproductor salta solo a la posición guardada al empezar.
-function resumeFromProgress (key) {
-  const p = MY.progress.find((x) => x.key === key)
-  if (!p) return
-  openDetail(
-    { wid: p.titleId || `${p.type}:${p.tmdbId}`, title: p.name, type: p.type },
-    p.season > 0 ? { season: p.season, episode: p.episode || 1 } : null
-  )
-}
-
-async function forgetProgress (key) {
-  MY.progress = MY.progress.filter((p) => p.key !== key)
-  lastContinueHtml = '' // fuerza re-render en el siguiente ciclo
-  cloudSave()
-  try { await api('/api/me/progress/' + encodeURIComponent(key), { method: 'DELETE' }) } catch {}
-  render()
+    }).join('') + '</div></div>'
+    : ''
+  if (html === lastContinueHtml) return
+  lastContinueHtml = html
+  el.innerHTML = html
+  el.querySelectorAll('.continue').forEach((c) => {
+    const it = items.find((x) => x.prog.key === c.dataset.key)
+    c.querySelector('[data-resume]').addEventListener('click', () => openDetail(
+      { wid: it.prog.titleId, title: it.prog.name, type: it.prog.type },
+      { season: it.season, episode: it.episode }
+    ))
+    // Se quita de la fila, pero no se pierde ni lo visto ni por dónde se iba
+    c.querySelector('[data-forget]').addEventListener('click', () =>
+      saveEntries([{ ...it.prog, hidden: true, updatedAt: new Date().toISOString() }]))
+  })
 }
 
 // ---- Descargas Real-Debrid (archivos bajados a disco desde enlaces RD) ----
@@ -1623,7 +1955,7 @@ function renderRdDownloads () {
   if (!el) return
   let html = ''
   if (RD_DOWNLOADS.length) {
-    html = '<h3 class="row-title">⚡ Descargas Real-Debrid</h3><div class="downloads-list">' + RD_DOWNLOADS.map((d) => {
+    html = '<div class="downloads-list">' + RD_DOWNLOADS.map((d) => {
       const pct = d.size ? Math.min(100, Math.round(d.downloaded / d.size * 100)) : 0
       const statusTag = d.status === 'done'
         ? '<span class="tag offline">✓ sin conexión</span>'
@@ -1646,7 +1978,7 @@ function renderRdDownloads () {
           <div class="fmeta">${fmtBytes(d.downloaded)}${d.size ? ' / ' + fmtBytes(d.size) : ''}</div>
         </div>`
     }).join('') + '</div>'
-  }
+  } else html = '<p class="empty">Aquí sale lo que descargues para verlo sin conexión.</p>'
   if (html !== lastRdDownloadsHtml) {
     lastRdDownloadsHtml = html
     el.innerHTML = html
@@ -1689,7 +2021,7 @@ function renderProfilesSettings () {
         if (!res.ok) throw new Error(data.error || 'Error')
         if (p) p.avatar = data.profile.avatar
         if (ACTIVE_PROFILE && ACTIVE_PROFILE.id === pid) { ACTIVE_PROFILE.avatar = data.profile.avatar; $('user-avatar').innerHTML = avatarInner(ACTIVE_PROFILE) }
-        cloudSave()
+        cloudSaveProfiles()
         renderProfilesSettings()
         toast('Imagen del perfil actualizada.')
       } catch (err) { toast(err.message, true) }
@@ -1707,7 +2039,7 @@ function renderProfilesSettings () {
       const p = PROFILES.find((x) => x.id === pid)
       if (p) p.kids = data.profile.kids
       if (ACTIVE_PROFILE && ACTIVE_PROFILE.id === pid) { ACTIVE_PROFILE.kids = data.profile.kids; applyKidsMode(); loadCatalogs() }
-      cloudSave()
+      cloudSaveProfiles()
       toast(`Perfil "${data.profile.name}" ${data.profile.kids ? 'ahora es infantil' : 'ya no es infantil'}.`)
     } catch (err) { toast(err.message, true); c.checked = !c.checked }
   }))
@@ -1722,7 +2054,8 @@ function renderProfilesSettings () {
       if (!res.ok) throw new Error(data.error || 'Error')
       PROFILES = PROFILES.filter((x) => x.id !== pid)
       if (CLOUD_DOC && CLOUD_DOC.states) delete CLOUD_DOC.states[pid]
-      cloudSave()
+      cloudSaveProfiles()
+      if (cloudRef) cloudRef.update({ ['states.' + pid]: firebase.firestore.FieldValue.delete() }).catch(() => {})
       renderProfilesSettings()
       if (ACTIVE_PROFILE && ACTIVE_PROFILE.id === pid) selectProfile(PROFILES[0])
     } catch (err) { toast(err.message, true) }

@@ -98,7 +98,7 @@ app.use((req, res, next) => {
 app.use(cors(ALLOWED_ORIGINS.length
   ? { origin: ALLOWED_ORIGINS, credentials: true }
   : {}))
-app.use(express.json({ limit: '256kb' }))
+app.use(express.json({ limit: '1mb' }))
 app.use(express.static(path.join(__dirname, 'public')))
 
 // --- Rate limiting ------------------------------------------------------
@@ -132,6 +132,13 @@ const MIME = {
   '.ts': 'video/mp2t', '.3gp': 'video/3gpp'
 }
 const ext = (name) => path.extname(name).toLowerCase()
+
+// Qué archivo de un pack se quiere: lo que dice el buscador, el capítulo o el
+// elegido a mano.
+function pickOpts (b) {
+  const int = (v, min) => (v !== null && v !== '' && Number.isInteger(Number(v)) && Number(v) >= min ? Number(v) : null)
+  return { fileIdx: int(b.fileIdx ?? null, 0), season: int(b.season ?? null, 1), episode: int(b.episode ?? null, 1), fileId: int(b.fileId ?? null, 1) }
+}
 
 // Título al que pertenece una descarga, para guardar el progreso al verla:
 // { tmdbId, type, season, episode, name, poster }. Se sanea porque viene del
@@ -363,7 +370,7 @@ app.post('/api/rd/stream', searchLimiter, async (req, res) => {
   const magnet = String((req.body || {}).magnet || '').trim()
   if (!isValidMagnet(magnet)) return res.status(400).json({ error: 'El enlace magnet no es válido.' })
   try {
-    const result = await realDebrid.streamMagnet(token, magnet)
+    const result = await realDebrid.streamMagnet(token, magnet, pickOpts(req.body || {}))
     res.json({ success: true, ...result })
   } catch (err) {
     if (err instanceof RdError) return res.status(err.status).json({ error: err.message, code: err.code })
@@ -380,7 +387,8 @@ app.post('/api/rd/download', searchLimiter, async (req, res) => {
   const magnet = String((req.body || {}).magnet || '').trim()
   if (!isValidMagnet(magnet)) return res.status(400).json({ error: 'El enlace magnet no es válido.' })
   try {
-    const result = await realDebrid.streamMagnet(token, magnet)
+    const pick = pickOpts(req.body || {})
+    const result = await realDebrid.streamMagnet(token, magnet, pick)
     // RD sigue descargándolo en sus servidores: el cliente reintentará
     if (!result.ready) return res.json({ success: true, ...result })
     const entry = rdDownloads.add({
@@ -388,6 +396,7 @@ app.post('/api/rd/download', searchLimiter, async (req, res) => {
       url: result.url,
       filename: result.filename,
       magnet,
+      pick,
       title: sanitizeTitleRef((req.body || {}).title),
       dir: activeDownloadDir()
     })
@@ -412,7 +421,7 @@ app.post('/api/rd/downloads/:id/retry', searchLimiter, async (req, res) => {
   let freshUrl = null
   if (token && entry.magnet) {
     try {
-      const r = await realDebrid.streamMagnet(token, entry.magnet)
+      const r = await realDebrid.streamMagnet(token, entry.magnet, entry.pick || {})
       if (r.ready) freshUrl = r.url
     } catch {}
   }
@@ -544,6 +553,12 @@ app.post('/api/me/progress', (req, res) => {
   const entry = userData.setProgress(req.user.id, profileOf(req), req.body || {})
   if (!entry) return res.status(400).json({ error: 'Progreso inválido.' })
   res.json({ progress: entry })
+})
+
+app.put('/api/me/progress', (req, res) => {
+  const progress = userData.mergeProgress(req.user.id, profileOf(req), (req.body || {}).entries)
+  if (!progress) return res.status(400).json({ error: 'Progreso inválido.' })
+  res.json({ progress })
 })
 
 app.delete('/api/me/progress/:key', (req, res) => {

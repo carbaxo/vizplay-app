@@ -17,6 +17,8 @@ import { createFirebaseVerifier } from '../lib/firebaseAuth.js'
 import { createRealDebrid } from '../lib/realdebrid.js'
 import { createRdDownloads, sanitizeFilename } from '../lib/rddownloads.js'
 import { Readable } from 'node:stream'
+import { choose, fits } from '../lib/packs.js'
+import * as history from '../lib/history.js'
 
 let passed = 0
 const pending = []
@@ -228,7 +230,7 @@ t('favoritos: add/dedupe/remove y saneado', () => {
   assert.ok(u.removeFavorite('u1', P, 'tmdb:1'))
   assert.equal(u.getFavorites('u1', P).length, 0)
 })
-t('progreso: watched al 95%, permanente y clave por título', () => {
+t('progreso: watched al 90%, permanente y clave por título', () => {
   const u = createUserData(path.join(tmp(), 'userdata.json'))
   assert.equal(u.setProgress('u1', P, {}), null)
   assert.equal(u.setProgress('u1', P, { tmdbId: 0, position: 10 }), null)
@@ -322,6 +324,97 @@ t('streamMagnet: add -> select -> downloaded -> unrestrict', async () => {
   assert.ok(out.url.includes('download.real-debrid.com'))
   assert.ok(calls.some((c) => c.startsWith('POST /torrents/selectFiles'))) // seleccionó solo el vídeo
 })
+// Un Real-Debrid de mentira: con varios archivos marcados los mete en un .rar
+function fakeRd (names, packs) {
+  const torrents = {}
+  const fetchImpl = async (url, opts = {}) => {
+    const p = url.replace('https://api.real-debrid.com/rest/1.0', '')
+    const id = p.split('/').pop()
+    const form = Object.fromEntries(new URLSearchParams(opts.body || ''))
+    const json = (d) => ({ ok: true, status: 200, json: async () => d })
+    if (p.startsWith('/torrents?')) return json([])
+    if (p === '/torrents/addMagnet') { const n = 't' + (Object.keys(torrents).length + 1); torrents[n] = []; return json({ id: n }) }
+    if (p.startsWith('/torrents/selectFiles')) { torrents[id] = form.files.split(',').map(Number); return { ok: true, status: 204 } }
+    if (p.startsWith('/torrents/delete')) { delete torrents[id]; return { ok: true, status: 204 } }
+    if (p.startsWith('/torrents/info')) {
+      const sel = torrents[id]
+      return json({
+        status: sel.length ? 'downloaded' : 'waiting_files_selection',
+        files: names.map((n, i) => ({ id: i + 1, path: '/' + n, bytes: 1e9, selected: sel.includes(i + 1) ? 1 : 0 })),
+        links: packs && sel.length > 1 ? ['rar'] : sel.map((x) => 'l' + x)
+      })
+    }
+    const n = form.link === 'rar' ? 'pack.rar' : names[Number(form.link.slice(1)) - 1]
+    return json({ download: 'https://x/' + n, filename: n })
+  }
+  return { torrents, rd: createRealDebrid({ fetchImpl, pollMs: 1 }) }
+}
+const MAGNET = 'magnet:?xt=urn:btih:' + 'b'.repeat(40)
+const EPS = [1, 2, 3, 4].map((n) => `Serie.S01E0${n}.mkv`)
+t('pack: da el capítulo pedido, no el primero', async () => {
+  const { rd } = fakeRd(EPS, false)
+  assert.equal((await rd.streamMagnet('t', MAGNET, { season: 1, episode: 3 })).filename, EPS[2])
+})
+t('pack comprimido en .rar: se pide solo ese archivo, sin descomprimir nada', async () => {
+  const { rd, torrents } = fakeRd(EPS, true)
+  assert.equal((await rd.streamMagnet('t', MAGNET, { season: 1, episode: 3 })).filename, EPS[2])
+  await rd.streamMagnet('t', MAGNET, { season: 1, episode: 3 })
+  assert.equal(Object.keys(torrents).length, 2) // repetirlo no llena la cuenta
+})
+t('varios vídeos sin pista: se pregunta y se abre el elegido', async () => {
+  const names = ['Parte uno.mkv', 'Parte dos.mkv']
+  const { rd } = fakeRd(names, false)
+  const r = await rd.streamMagnet('t', MAGNET)
+  assert.equal(r.pick.length, 2)
+  assert.equal((await rd.streamMagnet('t', MAGNET, { fileId: 2 })).filename, names[1])
+})
+t('solo un .rar: se explica', async () => {
+  await assert.rejects(fakeRd(['Peli.rar'], false).rd.streamMagnet('t', MAGNET), /comprimido/)
+})
+
+console.log('packs')
+t('fits: capítulo suelto, rangos y temporadas', () => {
+  assert.ok(fits('Serie S02E05 1080p', 2, 5))
+  assert.ok(!fits('Serie S02E06 1080p', 2, 5))
+  assert.ok(fits('Serie [Cap.205]', 2, 5))
+  assert.ok(fits('Serie Temporada 2 Completa 1080p', 2, 5))
+  assert.ok(!fits('Serie Temporada 3 Completa', 2, 5))
+  assert.ok(fits('Serie S01-S05 1080p', 2, 5))
+})
+t('choose: números sueltos en la carpeta de la temporada', () => {
+  const l = [{ id: 1, path: '/Temporada 1/05 - Uno.avi', bytes: 1 }, { id: 2, path: '/Temporada 2/05 - Dos.avi', bytes: 1 }]
+  assert.equal(choose(l, { season: 2, episode: 5 }).file.id, 2)
+})
+
+console.log('historial')
+const pr = (id, s, e, x = {}) => ({
+  key: history.keyOf(s ? 'series' : 'movie', id, s, e), titleId: history.titleIdOf(s ? 'series' : 'movie', id, s), tmdbId: id,
+  type: s ? 'series' : 'movie', ...(s ? { season: s, episode: e } : {}), position: 0, duration: 1000, watched: false, updatedAt: '2026-01-01', ...x
+})
+t('unir: gana lo más reciente de cada entrada y no se pierde nada', () => {
+  const m = history.merge([pr(1, 0, 0, { position: 100, updatedAt: '2026-01-02' })], [pr(1, 0, 0, { position: 900 }), pr(2, 0, 0)])
+  assert.equal(m.length, 2)
+  assert.equal(m[0].position, 100)
+})
+t('continuar: una tarjeta por serie, y el siguiente al acabar', () => {
+  const eps = () => ({ 1: 3, 2: 2 })
+  const a = history.continueItems([pr(7, 1, 1, { position: 200 }), pr(7, 1, 2, { position: 300, updatedAt: '2026-01-03' })], eps)
+  assert.equal(a.length, 1)
+  assert.equal(a[0].episode, 2)
+  const b = history.continueItems([pr(7, 1, 3, { watched: true })], eps)
+  assert.deepEqual([b[0].season, b[0].episode, b[0].isNext], [2, 1, true])
+  assert.equal(history.continueItems([pr(7, 2, 2, { watched: true })], eps).length, 0)
+})
+t('mergeProgress: quitar el visto no lo resucita un dato viejo', () => {
+  const u = createUserData(path.join(tmp(), 'userdata.json'))
+  u.mergeProgress('u1', P, [pr(5, 0, 0, { watched: true })])
+  assert.ok(u.isWatchedTitle('u1', P, 'movie', 5))
+  u.mergeProgress('u1', P, [pr(5, 0, 0, { updatedAt: '2026-02-01' })])
+  u.mergeProgress('u1', P, [pr(5, 0, 0, { watched: true })])
+  assert.ok(!u.isWatchedTitle('u1', P, 'movie', 5))
+})
+
+console.log('real-debrid: errores')
 t('streamMagnet: token inválido -> BAD_TOKEN', async () => {
   const fetchImpl = async () => ({ ok: false, status: 401, json: async () => ({}) })
   const rd = createRealDebrid({ fetchImpl })
