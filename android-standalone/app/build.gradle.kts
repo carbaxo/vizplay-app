@@ -10,7 +10,7 @@ val ciBuild: Int = (System.getenv("GITHUB_RUN_NUMBER") ?: "").toIntOrNull() ?: 0
 
 android {
     namespace = "com.carbaxo.torrentbox"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.carbaxo.torrentbox"
