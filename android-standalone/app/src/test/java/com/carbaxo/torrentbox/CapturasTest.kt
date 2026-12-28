@@ -36,8 +36,13 @@ abstract class Capturas {
         assumeTrue(System.getenv("CAPTURAS") == "1")
         val ctx = RuntimeEnvironment.getApplication()
         if (tele) shadowOf(ctx.packageManager).setSystemFeature("android.software.leanback", true)
+        val posters = mapOf(
+            "Interstellar" to "gEU2QniE6E77NI6lCU6MxlNBvIx.jpg", "Breaking Bad" to "ggFHVNu6YYI5L9pCfOacjizRGt.jpg",
+            "Pulp Fiction" to "d5iIlFn5s0ImszYzBPb8JPIfbXD.jpg", "Matrix" to "f89U3ADr1oiB1s9GkdPOEpXUk5H.jpg"
+        )
         fun p(key: String, name: String, pos: Int, at: Int, s: Int? = null, e: Int? = null) =
             """{"key":"$key","titleId":"${key.split(":").take(2).joinToString(":")}","name":"$name","position":$pos,""" +
+                """"poster":"https://image.tmdb.org/t/p/w342/${posters[name]}",""" +
                 """"duration":7200,"watched":${pos > 6500},"updatedAt":"2025-01-0$at"""" +
                 (if (s != null) ""","season":$s,"episode":$e""" else "") + "}"
         ctx.getSharedPreferences("tcv_prefs", Context.MODE_PRIVATE).edit().putString(
@@ -52,7 +57,9 @@ abstract class Capturas {
             coil.ImageLoader.Builder(ctx).allowHardware(false).logger(coil.util.DebugLogger()).build()
         )
         org.robolectric.shadows.ShadowLog.stream = System.out
-        a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        // Una tele no tiene modo táctil; con él puesto, Compose no enfoca nada
+        if (tele) androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        a = Robolectric.buildActivity(MainActivity::class.java).setup().windowFocusChanged(true).get()
     }
 
     /** Deja pasar tiempo de verdad (red) y de animaciones a la vez. */
@@ -72,7 +79,7 @@ abstract class Capturas {
     protected fun tecla(k: Int, veces: Int = 1) = repeat(veces) {
         a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, k))
         a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, k))
-        espera(400)
+        espera(700)
     }
 
     /** En fracciones de la pantalla. */
@@ -86,7 +93,7 @@ abstract class Capturas {
     }
 
     protected fun tactil(n: String, abajo: Boolean) {
-        espera(9000); foto("$n-1-inicio")
+        espera(12000); foto("$n-1-inicio")
         // Las pestañas: abajo en el móvil, a la izquierda en lo ancho
         for (i in 1..4) {
             if (abajo) toca((i + 0.5) / 5, 0.965) else toca(0.03, listOf(0.0, 0.23, 0.33, 0.43, 0.53)[i])
@@ -113,9 +120,9 @@ class CapturasMovilFichaTest : Capturas() {
     @Test
     fun recorrido() {
         abrir(false)
-        espera(9000)
+        espera(12000)
         toca(0.5, 0.2)
-        espera(9000)
+        espera(12000)
         foto("movil-6-pelicula")
     }
 }
@@ -138,7 +145,7 @@ class CapturasTeleTest : Capturas() {
     @Test
     fun recorrido() {
         abrir(true)
-        espera(9000)
+        espera(12000)
         foto("tele-1-inicio")
         tecla(KeyEvent.KEYCODE_DPAD_RIGHT)
         foto("tele-2-derecha")
@@ -146,7 +153,7 @@ class CapturasTeleTest : Capturas() {
         espera(1500)
         foto("tele-3-abajo")
         tecla(KeyEvent.KEYCODE_DPAD_CENTER)
-        espera(9000)
+        espera(12000)
         foto("tele-4-ficha")
         tecla(KeyEvent.KEYCODE_DPAD_DOWN)
         foto("tele-5-ficha-abajo")
@@ -170,10 +177,10 @@ class CapturasTeleSerieTest : Capturas() {
     @Test
     fun recorrido() {
         abrir(true)
-        espera(9000)
+        espera(12000)
         tecla(KeyEvent.KEYCODE_DPAD_RIGHT)
         tecla(KeyEvent.KEYCODE_DPAD_CENTER)
-        espera(9000)
+        espera(12000)
         foto("tele-9-serie")
         tecla(KeyEvent.KEYCODE_DPAD_DOWN, 3)
         foto("tele-9b-episodios")

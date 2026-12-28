@@ -715,7 +715,7 @@ fun SettingsScreen() {
     var rdInput by remember { mutableStateOf("") }
     var rdStatus by remember { mutableStateOf("") }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = sideMargin(), vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("Ajustes", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
 
         // --- Cuenta (Google / sincronización) + selección de perfil ---
@@ -1541,7 +1541,7 @@ fun DownloadsScreen(onPlay: (String, PlayCtx) -> Unit) {
     }
 
     LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = if (Tv.isTv) 4.dp else 12.dp),
+        Modifier.fillMaxSize().padding(horizontal = sideMargin()),
         contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)
     ) {
         item {
@@ -1574,7 +1574,7 @@ fun DownloadsScreen(onPlay: (String, PlayCtx) -> Unit) {
             if (all.isEmpty()) {
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Aún no hay descargas. Abre un título, busca fuentes y pulsa ⬇ Descargar.\n" +
+                    "Aún no hay descargas. Abre un título y elige «Descargar» en uno de sus enlaces.\n" +
                         "Se pueden pausar y continuar, y siguen aunque cierres la app.",
                     color = Muted, style = MaterialTheme.typography.bodySmall
                 )
