@@ -126,10 +126,12 @@ fun Modifier.tvCard(focusRequester: FocusRequester?, onLongClick: () -> Unit, on
  */
 @OptIn(ExperimentalFoundationApi::class)
 object TvScroll : BringIntoViewSpec {
+    val traza = java.util.concurrent.ConcurrentLinkedDeque<String>()   // TEMPORAL
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
         val hueco = containerSize - size
         val punto = (containerSize * 0.3f).coerceAtMost(hueco.coerceAtLeast(0f))
         val d = offset - punto
+        traza.addLast("${System.nanoTime() / 1_000_000 % 1_000_000} off=$offset size=$size cont=$containerSize d=$d"); if (traza.size > 60) traza.pollFirst()
         return if (kotlin.math.abs(d) < 2f) 0f else d
     }
 }

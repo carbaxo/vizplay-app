@@ -55,7 +55,9 @@ abstract class Capturas {
         // Si algo se queda dando vueltas, que se sepa dónde en vez de esperar sin fin
         val yo = Thread.currentThread()
         kotlin.concurrent.thread(isDaemon = true) {
-            Thread.sleep(100_000)
+            Thread.sleep(60_000)
+            File("build/capturas").mkdirs()
+            File("build/capturas/atasco-traza.txt").writeText(TvScroll.traza.joinToString("\n") { "TRAZA $it" } + "\n")
             repeat(4) {
                 File("build/capturas").mkdirs()
                 File("build/capturas/atasco-${javaClass.simpleName}.txt")
@@ -161,7 +163,9 @@ class CapturasTeleTest : Capturas() {
         foto("tele-1-inicio")
         tecla(KeyEvent.KEYCODE_DPAD_RIGHT)
         foto("tele-2-derecha")
-        tecla(KeyEvent.KEYCODE_DPAD_DOWN, 2)
+        tecla(KeyEvent.KEYCODE_DPAD_DOWN)
+        foto("tele-2b-abajo")
+        tecla(KeyEvent.KEYCODE_DPAD_DOWN)
         espera(1500)
         foto("tele-3-abajo")
         tecla(KeyEvent.KEYCODE_DPAD_CENTER)
