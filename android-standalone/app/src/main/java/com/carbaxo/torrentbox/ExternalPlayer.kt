@@ -7,8 +7,8 @@ import android.net.Uri
 
 /**
  * Abre el vídeo en OTRA app (VLC, MX Player, Just Player…) en lugar del
- * reproductor propio. Útil sobre todo con MKV y audio DTS/TrueHD, que esas apps
- * decodifican por software aunque el móvil no los soporte de fábrica.
+ * reproductor propio, que ya trae FFmpeg para el audio. Queda para quien prefiera
+ * otro reproductor.
  *
  * Funciona igual con el streaming de Real-Debrid (URL https) y con un fichero ya
  * descargado (content:// del DownloadManager), porque se concede permiso de

@@ -39,6 +39,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.DefaultTimeBar
 import androidx.media3.ui.PlayerView
@@ -54,7 +56,10 @@ import com.google.android.gms.cast.framework.CastButtonFactory
 @UnstableApi
 class PlayerActivity : AppCompatActivity() {
 
-    private var player: ExoPlayer? = null
+    internal var player: ExoPlayer? = null
+        private set
+    /** El audio se descomprime siempre con FFmpeg, porque el del aparato ha fallado. */
+    private var ffmpegFirst = false
     private lateinit var playerView: PlayerView
     private lateinit var toast: TextView
     private lateinit var topBar: LinearLayout
@@ -260,8 +265,15 @@ class PlayerActivity : AppCompatActivity() {
     //  Reproducción
     // ------------------------------------------------------------------
 
-    private fun startPlayer() {
-        val p = ExoPlayer.Builder(this)
+    private fun startPlayer(fromMs: Long = c.resumeMs) {
+        // Lo que el aparato (o la tele por HDMI) sabe hacer, lo hace él; el resto, FFmpeg
+        val renderers = DefaultRenderersFactory(this)
+            .setExtensionRendererMode(
+                if (ffmpegFirst) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+            )
+            .setEnableDecoderFallback(true)
+        val p = ExoPlayer.Builder(this, renderers)
             .setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
             // Más colchón que el de fábrica: aguanta bajones de wifi sin pararse
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(40_000, 120_000, 1_500, 4_000).build())
@@ -286,13 +298,13 @@ class PlayerActivity : AppCompatActivity() {
             override fun onPlayerError(error: PlaybackException) = failed(error)
 
             override fun onTracksChanged(tracks: Tracks) {
-                val audio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
-                if (audio.isNotEmpty() && audio.none { it.isSupported }) showToast(
-                    "Este aparato no sabe reproducir el audio de este vídeo. Ábrelo con VLC o elige otro enlace.", 7000
-                )
+                fun unsupported(type: Int) = tracks.groups.filter { it.type == type }
+                    .let { l -> l.isNotEmpty() && l.none { it.isSupported } }
+                val what = if (unsupported(C.TRACK_TYPE_VIDEO)) "la imagen" else if (unsupported(C.TRACK_TYPE_AUDIO)) "el audio" else return
+                showToast("Este aparato no puede con $what de este vídeo. Prueba con «Cambiar enlace».", 7000)
             }
         })
-        play(url, c.resumeMs)
+        play(url, fromMs)
         playerView.requestFocus()
     }
 
@@ -342,6 +354,16 @@ class PlayerActivity : AppCompatActivity() {
             retries++
             showToast("Se ha cortado la conexión. Volviendo…", 3000)
             mainH.postDelayed({ if (!isFinishing) { p.prepare(); p.playWhenReady = true } }, 1500L * retries)
+            return
+        }
+        // Hay aparatos que dicen que pueden con un audio y luego no: se sigue con FFmpeg
+        val audio = e.errorCode in 5000..5999 ||
+            (e as? ExoPlaybackException)?.rendererFormat?.sampleMimeType?.let(MimeTypes::isAudio) == true
+        if (audio && !ffmpegFirst && !isFinishing) {
+            ffmpegFirst = true
+            val pos = if (p.currentPosition > 0) p.currentPosition else c.resumeMs
+            p.release()
+            startPlayer(pos)
             return
         }
         saveProgress()

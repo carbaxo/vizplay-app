@@ -88,3 +88,7 @@ El **progreso se indexa por título** (`movie:<tmdb>` / `series:<tmdb>:<temporad
 | `GET`  | `/api/me/state` · perfiles · favoritos · progreso · ajustes | ✅ | Estado por usuario y perfil |
 
 > Uso legítimo: accede solo a contenido para el que tengas derechos.
+
+## Licencias de terceros
+
+La app Android incluye [media3-ffmpeg-decoder](https://github.com/jellyfin/jellyfin-androidx-media) de Jellyfin (GPL v3), con FFmpeg, para el audio DTS, Dolby y TrueHD.

@@ -304,8 +304,7 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "VLC maneja mejor los MKV con audio DTS o TrueHD; el de la app pasa " +
-                            "solo al siguiente episodio.",
+                        "El de la app recuerda por dónde ibas y pasa solo al siguiente episodio.",
                         style = MaterialTheme.typography.bodySmall, color = Muted
                     )
                     Button(
@@ -1030,10 +1029,8 @@ fun SettingsScreen() {
                     ) { Text("Instalar VLC") }
                 }
                 Text(
-                    "«Siempre VLC» va directo a VLC sin preguntar: es el que mejor se lleva con " +
-                        "los MKV y el audio DTS/TrueHD. A cambio se pierden el «continuar " +
-                        "viendo» y el siguiente episodio automático, que son del reproductor de " +
-                        "la app. «Otra app» abre el diálogo para elegir.",
+                    "El de la app ya reproduce también el audio DTS, Dolby y TrueHD, sin salir de " +
+                        "aquí. Con VLC u otra app se pierde el siguiente episodio automático.",
                     color = Muted, style = MaterialTheme.typography.labelSmall
                 )
 

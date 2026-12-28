@@ -15,6 +15,7 @@ android {
     defaultConfig {
         applicationId = "com.carbaxo.torrentbox"
         minSdk = 24
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 34
         versionCode = if (ciBuild > 0) 1000 + ciBuild else 2
         versionName = if (ciBuild > 0) "2.$ciBuild" else "2.0-dev"
@@ -128,14 +129,17 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.1")
 
     // Reproductor
-    implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-exoplayer:1.5.0")
     // HLS va en su PROPIO artefacto: sin esto un .m3u8 no se reproduce, y los
     // canales de TV en directo son todos HLS.
-    implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
-    implementation("androidx.media3:media3-ui:1.4.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.5.0")
+    implementation("androidx.media3:media3-ui:1.5.0")
+    // El audio que Android no trae: DTS, DTS-HD, TrueHD, AC3 y E-AC3, por FFmpeg (como
+    // VLC). Es GPL v3, y su versión tiene que ser LA MISMA que la de media3.
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1")
 
     // Chromecast (CastPlayer + botón de ruta) — el diálogo de Cast necesita AppCompat
-    implementation("androidx.media3:media3-cast:1.4.1")
+    implementation("androidx.media3:media3-cast:1.5.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.mediarouter:mediarouter:1.7.0")
 
@@ -160,4 +164,8 @@ dependencies {
     testImplementation("org.json:json:20240303")
     // Capturas de las pantallas sin emulador (CapturasTest)
     testImplementation("org.robolectric:robolectric:4.13")
+    // El reproductor de verdad, en un emulador (AudioTest)
+    androidTestImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
