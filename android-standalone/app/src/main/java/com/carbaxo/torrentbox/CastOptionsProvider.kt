@@ -4,6 +4,8 @@ import android.content.Context
 import com.google.android.gms.cast.framework.CastOptions
 import com.google.android.gms.cast.framework.OptionsProvider
 import com.google.android.gms.cast.framework.SessionProvider
+import com.google.android.gms.cast.framework.media.CastMediaOptions
+import com.google.android.gms.cast.framework.media.NotificationOptions
 
 /**
  * Opciones del SDK de Cast.
@@ -19,14 +21,23 @@ class CastOptionsProvider : OptionsProvider {
     /** ID del Default Media Receiver de Google (CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID). */
     private val defaultReceiver = "CC1AD845"
 
-    override fun getCastOptions(context: Context): CastOptions =
-        CastOptions.Builder()
+    override fun getCastOptions(context: Context): CastOptions {
+        // Aviso con los mandos en la pantalla de bloqueo, como HBO. Además es lo que
+        // mantiene viva la app mientras se emite: sin él, Android la congela al rato
+        // de apagar la pantalla y se deja de apuntar por dónde ibas.
+        val notif = NotificationOptions.Builder()
+            .setTargetActivityClassName(MainActivity::class.java.name)
+            .build()
+        return CastOptions.Builder()
             .setReceiverApplicationId(defaultReceiver)
-            // Al salir de la app se deja de emitir (si no, la TV se queda colgada)
+            // Al desconectar se deja de emitir (si no, la TV se queda colgada)
             .setStopReceiverApplicationWhenEndingSession(true)
             // Recupera la sesión si la app vuelve al frente
             .setResumeSavedSession(true)
+            .setEnableReconnectionService(true)
+            .setCastMediaOptions(CastMediaOptions.Builder().setNotificationOptions(notif).build())
             .build()
+    }
 
     override fun getAdditionalSessionProviders(context: Context): MutableList<SessionProvider>? = null
 }

@@ -117,6 +117,18 @@ object Prefs {
     // que desapareció al hacerse público el repositorio. El token de Real-Debrid,
     // que sí es sensible, sigue cifrado en su propio almacén (ver RealDebrid.init).
 
+    /** Lo último que se ha buscado, para no volver a escribirlo con el mando. */
+    val recentSearches = mutableStateListOf<String>()
+
+    fun addRecentSearch(q: String) {
+        val t = q.trim()
+        if (t.length < 2) return
+        recentSearches.removeAll { it.equals(t, true) }
+        recentSearches.add(0, t)
+        while (recentSearches.size > 8) recentSearches.removeAt(recentSearches.size - 1)
+        sp().edit().putString("recentSearches", recentSearches.joinToString("\n")).apply()
+    }
+
     fun init(ctx: Context) {
         appCtx = ctx.applicationContext
         val sp = appCtx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -124,6 +136,8 @@ object Prefs {
             ?.split(",")?.map { it.trim() }?.filter { Lang.byCode(it) != null }
             ?.takeIf { it.isNotEmpty() } ?: Lang.DEFAULT_ORDER
         languageOrder.clear(); languageOrder.addAll(order)
+        recentSearches.clear()
+        recentSearches.addAll(sp.getString("recentSearches", "").orEmpty().lines().filter { it.isNotBlank() })
         engine = sp.getString("engine", Search.ENGINE_ALL) ?: Search.ENGINE_ALL
         peerflixUrl = sp.getString("peerflixUrl", "") ?: ""
         extraAddonUrl = sp.getString("extraAddonUrl", "") ?: ""

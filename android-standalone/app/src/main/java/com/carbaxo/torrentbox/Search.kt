@@ -25,15 +25,6 @@ object Search {
          */
         val pack: Boolean = false,
         /**
-         * Enlace DIRECTO de Real-Debrid a **un archivo concreto** dentro de un
-         * torrent. Lo ponen los capítulos sacados de un pack que ya está en la
-         * cuenta (ver [RdEngine]): con él, el capítulo se reproduce sin volver a
-         * pasar por el magnet, que devolvería siempre el primer vídeo del pack.
-         *
-         * Null = enlace normal, se resuelve por el magnet.
-         */
-        val fileLink: String? = null,
-        /**
          * Índice del fichero DENTRO del torrent que corresponde a este episodio,
          * tal como lo da el addon (`fileIdx` del protocolo de Stremio).
          *
@@ -54,14 +45,14 @@ object Search {
          * uno solo (quedaría un capítulo por pack, que es justo lo contrario de
          * lo que se busca).
          */
-        val dedupKey: String get() = if (fileLink != null) "$infoHash|$fileLink" else infoHash
+        val dedupKey: String get() = if (engine == ENGINE_RD && fileIdx != null) "$infoHash#$fileIdx" else infoHash
 
         /**
          * ¿Es un episodio suelto dentro de un torrent con varios? Lo son tanto los
-         * capítulos sacados de un pack de la cuenta como los que el addon sitúa
-         * con su `fileIdx`. No hay que pedir que se elija capítulo: ya se sabe.
+         * capítulos sacados de un pack de la cuenta como los que sitúa el addon.
+         * No hay que pedir que se elija capítulo: ya se sabe.
          */
-        val esCapituloDePack: Boolean get() = fileLink != null || fileIdx != null
+        val esCapituloDePack: Boolean get() = fileIdx != null
         /** ¿Lo devolvió este motor? (un enlace puede venir de los dos). */
         fun fromEngine(e: String) = e == Search.ENGINE_ALL || engine.contains(e)
 

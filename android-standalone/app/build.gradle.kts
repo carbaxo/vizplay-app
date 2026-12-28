@@ -145,4 +145,8 @@ dependencies {
     implementation("com.google.firebase:firebase-auth")
     implementation("com.google.firebase:firebase-firestore")
     implementation("com.google.android.gms:play-services-auth:21.2.0")
+
+    // Pruebas de las reglas (visto, packs, qué se manda a la tele): sin Android
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

@@ -9,306 +9,351 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.cast.CastPlayer
 import androidx.media3.cast.SessionAvailabilityListener
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
-import androidx.media3.common.MimeTypes
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import com.google.android.gms.cast.MediaError
+import com.google.android.gms.cast.MediaInfo
+import com.google.android.gms.cast.MediaLoadRequestData
+import com.google.android.gms.cast.MediaMetadata
+import com.google.android.gms.cast.MediaStatus
 import com.google.android.gms.cast.framework.CastContext
+import com.google.android.gms.cast.framework.CastSession
+import com.google.android.gms.cast.framework.SessionManagerListener
+import com.google.android.gms.cast.framework.media.RemoteMediaClient
+import com.google.android.gms.common.images.WebImage
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
 /**
- * Sesión de Chromecast COMPARTIDA por toda la app (como HBO o Netflix): la TV se
- * elige una vez con el botón de la barra superior y, a partir de ahí, cualquier
- * título que se abra se envía a esa TV; se puede cambiar de película sin volver
- * a conectar.
+ * Enviar a la tele, compartido por toda la app (como HBO o Netflix): la tele se elige
+ * una vez con el botón de arriba y, a partir de ahí, lo que se abra se ve en ella. En
+ * la tele no hay que instalar nada: usa el receptor de Google Cast que ya trae.
  *
- * El problema del sonido: el receptor de Google Cast solo decodifica AAC, MP3,
- * Opus, Vorbis y FLAC. Casi todas las releases traen **Dolby AC3/EAC3 o DTS**,
- * así que al enviar el archivo tal cual se ve la imagen pero NO se oye nada.
- * La solución es no enviar nunca el archivo original si se puede evitar: se pide
- * a Real-Debrid su versión **transcodificada a H.264 + AAC** y se prueba en
- * cadena, pasando al siguiente candidato en cuanto la TV falla O si se queda
- * cargando sin arrancar (la TV no siempre informa del error):
+ * QUÉ se manda lo decide [CastPlan]. Aquí se manda y, sobre todo, se VIGILA:
  *
- *   1. HLS de Real-Debrid          (m3u8, H.264 + AAC)  <- audio garantizado
- *   2. MP4 convertido por RD       (video/mp4,  AAC)    <- audio garantizado
- *   3. WebM convertido por RD      (video/webm, AAC)    <- audio garantizado
- *   4. Enlace original como mp4    (el receptor detecta el formato)
- *   5. Enlace original con su tipo real (último intento)
+ *  - Se habla con la tele con [RemoteMediaClient] y no con `CastPlayer.setMediaItem`.
+ *    CastPlayer no avisa cuando la tele rechaza un vídeo, y la app solo se enteraba
+ *    esperando veinte segundos a que no pasara nada. Así se sabe al instante y se
+ *    prueba la siguiente versión.
+ *  - Si se corta a mitad, se vuelve a poner sola por donde iba.
+ *  - Por dónde va se apunta aquí, no en la pantalla del mando: antes, con la app en
+ *    otra pestaña o el móvil bloqueado, no se guardaba nada.
+ *  - Al acabar un capítulo pone el siguiente.
  */
 @UnstableApi
 object CastManager {
 
-    /** Reintentos mientras Real-Debrid descarga el torrent en sus servidores. */
-    private const val MAX_RD_TRIES = 15
-
     private var castContext: CastContext? = null
 
-    /** Reproductor remoto (null si no hay Google Play Services). */
+    /** Para el mando (posición, pausa, saltar). null si no hay Google Play Services. */
     var player: CastPlayer? = null
         private set
 
     // ---- Estado observable por la interfaz (Compose) ----
-    var available by mutableStateOf(false); private set   // SDK de Cast utilizable
-    var connected by mutableStateOf(false); private set   // hay TV conectada
+    var available by mutableStateOf(false); private set
+    var connected by mutableStateOf(false); private set
+    /** Se está conectando con la tele. */
+    var connecting by mutableStateOf(false); private set
     var deviceName by mutableStateOf<String?>(null); private set
-    var status by mutableStateOf(""); private set         // "Enviando a la TV…", errores…
-    var warning by mutableStateOf(""); private set        // aviso de audio/formato
+    var status by mutableStateOf(""); private set
+    var warning by mutableStateOf(""); private set
+    /** El último intento ha fallado: se ofrece reintentar. */
+    var failed by mutableStateOf(false); private set
     var title by mutableStateOf(""); private set
     var poster by mutableStateOf<String?>(null); private set
-    /** Contexto del título emitido (para guardar "continuar viendo"). */
+    /** Lo que se está emitiendo (para «continuar viendo»). */
     var playCtx by mutableStateOf(PlayCtx()); private set
 
-    /**
-     * Aviso de conexión/desconexión con la TV para pantallas que no son Compose
-     * (el reproductor). No usar `setSessionAvailabilityListener` desde fuera:
-     * solo admite un oyente y pisaría el de este gestor.
-     */
+    /** Al pasar un vídeo del reproductor a la tele: que se abra el mando al volver. */
+    var openRemote by mutableStateOf(false)
+
+    /** Aviso de conexión para pantallas que no son Compose (el reproductor). */
     var onSessionChanged: ((Boolean) -> Unit)? = null
 
-    private data class Candidate(val url: String, val mime: String, val label: String, val converted: Boolean)
-
-    private var candidates: List<Candidate> = emptyList()
-    private var candidateIdx = 0
+    private var options: List<CastPlan.Option> = emptyList()
+    private var idx = 0
+    private var current: CastPlan.Option? = null
+    private var duration = 0.0
     private var startMs = 0L
-
-    /**
-     * Vigilante de arranque. La TV no siempre avisa de un error: con formatos que
-     * no digiere (MKV es el caso típico) o con un archivo muy pesado se queda
-     * "cargando" indefinidamente y sin ese aviso la cadena de respaldo no
-     * avanzaba nunca. Si en unos segundos no ha empezado, se pasa al siguiente.
-     */
-    private var watchdog: Runnable? = null
+    private var lastPosMs = 0L
+    private var started = false
+    /** La tele ha aceptado este envío: a partir de aquí, un error es de este vídeo. */
+    private var accepted = false
+    /** Reenganches seguidos tras un corte; se perdona todo al aguantar un minuto. */
+    private var recoveries = 0
+    private var playingSince = 0L
+    /** Cada envío lleva un número: una respuesta de uno anterior no cuenta. */
+    private var gen = 0
+    private var cancelNext: () -> Unit = {}
+    private var source: (() -> Unit)? = null
 
     private val mainH = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS).build()
+        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()
+
+    private val client: RemoteMediaClient?
+        get() = runCatching { castContext?.sessionManager?.currentCastSession?.remoteMediaClient }.getOrNull()
 
     // ------------------------------------------------------------------
-    // Inicio
+    // Conexión
     // ------------------------------------------------------------------
+
     /** Se puede llamar varias veces: reintenta si Play Services no estaba listo. */
     fun init(context: Context) {
         if (castContext != null) return
+        CastProxy.init(context)
         runCatching {
             val cc = CastContext.getSharedInstance(context.applicationContext)
             castContext = cc
             player = CastPlayer(cc).also { cp ->
                 cp.setSessionAvailabilityListener(object : SessionAvailabilityListener {
-                    override fun onCastSessionAvailable() {
-                        connected = true
-                        deviceName = currentDeviceName()
-                        // Si había algo esperando a que se conectara la TV, va ahora
-                        if (candidates.isNotEmpty()) loadCandidate(candidateIdx)
-                        onSessionChanged?.invoke(true)
-                    }
-
-                    override fun onCastSessionUnavailable() {
-                        connected = false
-                        deviceName = null
-                        status = ""
-                        warning = ""
-                        onSessionChanged?.invoke(false)
-                    }
-                })
-                cp.addListener(object : Player.Listener {
-                    override fun onPlayerError(error: PlaybackException) = nextCandidate(error)
-                    override fun onPlaybackStateChanged(state: Int) {
-                        // Ya reproduce: quita el aviso y desarma el vigilante
-                        if (state == Player.STATE_READY) {
-                            cancelWatchdog()
-                            status = ""
-                        }
-                    }
+                    override fun onCastSessionAvailable() = attach()
+                    override fun onCastSessionUnavailable() = detach()
                 })
             }
+            cc.sessionManager.addSessionManagerListener(sessions, CastSession::class.java)
             available = true
-            connected = player?.isCastSessionAvailable == true
-            if (connected) deviceName = currentDeviceName()
+            if (player?.isCastSessionAvailable == true) attach()
         }
     }
 
-    private fun currentDeviceName(): String? = runCatching {
-        castContext?.sessionManager?.currentCastSession?.castDevice?.friendlyName
-    }.getOrNull()
-
-    // ------------------------------------------------------------------
-    // Enviar contenido a la TV
-    // ------------------------------------------------------------------
-
-    /**
-     * Emite un magnet: lo resuelve en Real-Debrid y envía a la TV la versión
-     * convertida (con audio AAC) en cuanto esté.
-     */
-    fun castMagnet(magnet: String, ctx: PlayCtx, fileIdx: Int? = null) {
-        begin(ctx)
-        if (!RealDebrid.configured) {
-            status = "Configura Real-Debrid en Ajustes para emitir a la TV"
-            return
+    private fun attach() {
+        connecting = false
+        connected = true
+        deviceName = runCatching {
+            castContext?.sessionManager?.currentCastSession?.castDevice?.friendlyName
+        }.getOrNull()
+        client?.let { c ->
+            c.unregisterCallback(callback); c.registerCallback(callback)
+            c.removeProgressListener(progress); c.addProgressListener(progress, 1000)
         }
-        status = "⚡ Preparando en Real-Debrid…"
-        resolveRd(magnet, fileIdx, 0)
+        // Si había algo esperando a que se conectara la tele, va ahora
+        if (options.isNotEmpty() && !started) load(idx)
+        onSessionChanged?.invoke(true)
     }
 
-    /** Emite una URL ya resuelta de Real-Debrid (tiene que ser http/https). */
+    private fun detach() {
+        savePosition(); WatchStore.flush()
+        cancelWatchdog(); cancelNext()
+        gen++
+        connected = false; connecting = false; deviceName = null
+        status = ""; warning = ""; title = ""; failed = false
+        options = emptyList(); current = null; started = false
+        CastProxy.stop()
+        onSessionChanged?.invoke(false)
+    }
+
+    private val sessions = object : SessionManagerListener<CastSession> {
+        override fun onSessionStarting(s: CastSession) { connecting = true; status = "Conectando con la tele…" }
+        override fun onSessionStarted(s: CastSession, id: String) { connecting = false; if (options.isEmpty()) status = "" }
+        override fun onSessionStartFailed(s: CastSession, error: Int) {
+            connecting = false
+            status = "No se ha podido conectar con la tele. Comprueba que está encendida y en la misma wifi que el móvil."
+        }
+        override fun onSessionEnding(s: CastSession) {}
+        override fun onSessionEnded(s: CastSession, error: Int) { connecting = false }
+        override fun onSessionResuming(s: CastSession, id: String) { connecting = true }
+        override fun onSessionResumed(s: CastSession, wasSuspended: Boolean) { connecting = false; if (started) status = "" }
+        override fun onSessionResumeFailed(s: CastSession, error: Int) { connecting = false }
+        // Microcorte de wifi: la tele sigue con el vídeo, no hay que hacer nada
+        override fun onSessionSuspended(s: CastSession, reason: Int) { status = "Reconectando con la tele…" }
+    }
+
+    // ------------------------------------------------------------------
+    // Enviar
+    // ------------------------------------------------------------------
+
+    /** Emite un vídeo ya resuelto, o uno descargado en el móvil. */
     fun castUrl(url: String, ctx: PlayCtx) {
         begin(ctx)
-        // Un fichero ya descargado vive SOLO en el móvil (content://): la TV no
-        // puede ir a buscarlo, así que se dice en claro en vez de enviarlo y
-        // dejar que la TV se quede cargando.
+        source = { castUrl(url, ctx.copy(resumeMs = maxOf(ctx.resumeMs, lastPosMs))) }
         if (!url.startsWith("http", ignoreCase = true)) {
-            status = "Esto ya está descargado en el móvil y la TV no puede acceder a su " +
-                "almacenamiento. Para verlo en la TV, emite desde la ficha de la película " +
-                "(sin descargar) o dale a ver aquí en el móvil."
-            return
+            // Descargado: la tele lo lee del móvil, que tiene que seguir encendido
+            val local = CastProxy.publish(url)
+                ?: return fail("El móvil tiene que estar en la misma wifi que la tele.")
+            warning = "Este vídeo sale del móvil: no lo apagues ni salgas de la wifi."
+            options = listOf(CastPlan.Option(local, "video/mp4", CastPlan.Kind.ORIGINAL))
+            return load(0)
         }
-        buildLadder(url)
+        plan(url, gen)
     }
 
+    /** Vuelve a intentarlo desde el principio. */
+    fun retry() { source?.invoke() }
+
     private fun begin(ctx: PlayCtx) {
+        savePosition()
+        cancelWatchdog(); cancelNext()
+        gen++
         playCtx = ctx
         title = ctx.name.ifBlank { "VizPlay" }
         poster = ctx.poster
         startMs = ctx.resumeMs
-        warning = ""
-        candidates = emptyList()
-        candidateIdx = 0
-        status = "📺 Enviando a la TV…"
+        lastPosMs = ctx.resumeMs
+        duration = 0.0
+        warning = ""; failed = false
+        options = emptyList(); idx = 0; current = null
+        started = false; recoveries = 0
+        status = "Enviando a la tele…"
     }
 
-    /** Para de emitir (la TV vuelve a su pantalla de inicio). */
+    /** Para de emitir (la tele vuelve a su pantalla de inicio). */
     fun stop() {
-        cancelWatchdog()
-        runCatching { player?.stop() }
-        candidates = emptyList()
-        status = ""
-        warning = ""
-        title = ""
-        poster = null
+        savePosition(); WatchStore.flush()
+        cancelWatchdog(); cancelNext()
+        gen++
+        runCatching { client?.stop() }
+        options = emptyList(); current = null; started = false; failed = false
+        status = ""; warning = ""; title = ""; poster = null
+        CastProxy.stop()
     }
 
-    /** Cierra la sesión con la TV. */
     fun disconnect() {
         stop()
         runCatching { castContext?.sessionManager?.endCurrentSession(true) }
     }
 
-    // ------------------------------------------------------------------
-    // Real-Debrid -> URL
-    // ------------------------------------------------------------------
-    private fun resolveRd(magnet: String, fileIdx: Int?, attempt: Int) {
-        RealDebrid.streamMagnet(magnet, fileIdx) { url, _, err, progress ->
+    private fun fail(msg: String) { status = msg; failed = true }
+
+    private fun plan(url: String, g: Int) {
+        status = "Preparando la versión para la tele…"
+        RealDebrid.castPlan(url) { p ->
+            // Las listas HLS se comprueban antes de mandarlas (esto ya va en un hilo
+            // aparte): una rota dejaría la tele en negro, y una sin permiso CORS la
+            // rechaza siempre, así que esa va a través del móvil.
+            val ok = p.options.mapNotNull { o ->
+                if (o.kind != CastPlan.Kind.HLS) return@mapNotNull o
+                when (checkHls(o.url)) {
+                    Hls.OK -> o
+                    Hls.NO_CORS -> CastProxy.publish(o.url)?.let { o.copy(url = it) }
+                    Hls.BAD -> null
+                }
+            }
             mainH.post {
-                when {
-                    url != null -> buildLadder(url)
-                    progress != null && attempt < MAX_RD_TRIES -> {
-                        status = "⚡ Real-Debrid lo está preparando… ${progress}%"
-                        mainH.postDelayed({ resolveRd(magnet, fileIdx, attempt + 1) }, 4000)
-                    }
-                    progress != null -> status =
-                        "Real-Debrid sigue preparándolo (${progress}%). Inténtalo en un par de minutos."
-                    else -> status = err ?: "Error de Real-Debrid"
-                }
+                if (g != gen) return@post
+                options = ok
+                duration = p.duration
+                warning = p.warning
+                load(0)
             }
         }
     }
 
-    // ------------------------------------------------------------------
-    // Cadena de candidatos
-    // ------------------------------------------------------------------
+    private enum class Hls { OK, NO_CORS, BAD }
 
-    /** Pide a RD las versiones convertidas y monta la cadena a probar. */
-    private fun buildLadder(url: String) {
-        status = "⚡ Preparando audio compatible con la TV…"
-        RealDebrid.transcodeVariants(url) { variants, err ->
-            // El HLS se comprueba antes de enviarlo: si RD devuelve un enlace
-            // roto, mejor descartarlo aquí que quedarnos en negro en la TV.
-            val hls = variants.firstOrNull { it.kind == "hls" }
-            validateHls(hls?.url) { hlsOk ->
-                mainH.post {
-                    val list = ArrayList<Candidate>()
-                    variants.forEach { v ->
-                        when (v.kind) {
-                            "hls" -> if (hlsOk) list.add(
-                                Candidate(v.url, MimeTypes.APPLICATION_M3U8, "HLS convertido (AAC)", true)
-                            )
-                            "mp4" -> list.add(Candidate(v.url, MimeTypes.VIDEO_MP4, "MP4 convertido (AAC)", true))
-                            "webm" -> list.add(Candidate(v.url, MimeTypes.VIDEO_WEBM, "WebM convertido (AAC)", true))
-                        }
-                    }
-                    list.addAll(directCandidates(url))
-                    if (list.none { it.converted }) {
-                        warning = "⚠️ Sin versión convertida" + (err?.let { " ($it)" } ?: "") +
-                            ". Si la película lleva audio Dolby/DTS puede verse sin sonido: prueba otra fuente (mejor si pone AAC)."
-                    }
-                    startLadder(list)
-                }
+    private fun checkHls(url: String): Hls = runCatching {
+        val req = Request.Builder().url(url).header("Origin", "https://www.gstatic.com").build()
+        http.newCall(req).execute().use { r ->
+            val head = r.body?.source()?.readUtf8Line().orEmpty()
+            when {
+                !r.isSuccessful || !head.contains("#EXTM3U") -> Hls.BAD
+                r.header("Access-Control-Allow-Origin").isNullOrBlank() -> Hls.NO_CORS
+                else -> Hls.OK
             }
         }
-    }
+    }.getOrDefault(Hls.BAD)
 
-    /**
-     * El archivo original: primero anunciado como MP4 (así el receptor detecta
-     * el formato real, que es lo que más veces funciona) y luego con su tipo
-     * exacto. Declarar "video/x-matroska" de primeras hace que el receptor lo
-     * rechace sin intentarlo.
-     */
-    private fun directCandidates(url: String): List<Candidate> {
-        val real = mimeFor(url)
-        val first = Candidate(url, MimeTypes.VIDEO_MP4, "archivo original", false)
-        return if (real == MimeTypes.VIDEO_MP4) listOf(first)
-        else listOf(first, Candidate(url, real, real.substringAfterLast('/'), false))
-    }
+    private fun load(i: Int) {
+        val o = options.getOrNull(i) ?: return fail("No hay ninguna versión que la tele pueda reproducir. Prueba otro enlace.")
+        idx = i; current = o; started = false; accepted = false; failed = false
+        val c = client
+        if (c == null) { status = "Elige una tele con el botón de arriba."; return }
+        val g = ++gen
+        status = if (i == 0) "Enviando a la tele…" else "Probando otra versión (${o.label})…"
 
-    private fun startLadder(list: List<Candidate>) {
-        candidates = list
-        candidateIdx = 0
-        if (list.isEmpty()) { status = "No hay nada que enviar a la TV"; return }
-        loadCandidate(0)
-    }
-
-    private fun loadCandidate(i: Int) {
-        val cp = player ?: return
-        val c = candidates.getOrNull(i) ?: return
-        candidateIdx = i
-        if (!cp.isCastSessionAvailable) {
-            status = "Conecta con una TV para empezar a emitir"
-            return
-        }
-        status = if (i == 0) "📺 Enviando a la TV…" else "Probando en la TV: ${c.label}…"
-        if (c.converted) warning = ""
-        val item = MediaItem.Builder()
-            .setUri(c.url)
-            .setMimeType(c.mime)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(title)
-                    .apply { poster?.let { setArtworkUri(Uri.parse(it)) } }
-                    .build()
+        val meta = MediaMetadata(
+            if (playCtx.type == "series") MediaMetadata.MEDIA_TYPE_TV_SHOW else MediaMetadata.MEDIA_TYPE_MOVIE
+        ).apply {
+            putString(MediaMetadata.KEY_TITLE, title)
+            if (playCtx.season > 0) putString(
+                MediaMetadata.KEY_SUBTITLE, "Temporada ${playCtx.season} · Capítulo ${playCtx.episode}"
             )
+            poster?.let { addImage(WebImage(Uri.parse(it))) }
+        }
+        val info = MediaInfo.Builder(o.url)
+            .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+            .setContentType(o.mime)
+            .setMetadata(meta)
+            .apply { if (duration > 0) setStreamDuration((duration * 1000).toLong()) }
             .build()
-        cp.setMediaItem(item, startMs)
-        cp.prepare()
-        cp.playWhenReady = true
-        // Las versiones convertidas pueden tardar (RD las genera al vuelo); el
-        // archivo original, si va a ir, arranca rápido.
-        armWatchdog(if (c.converted) 20_000L else 12_000L)
+        // Una conversión al vuelo no se puede empezar por la mitad: pedírselo la deja
+        // cargando para siempre.
+        val from = if (o.seekable) startMs else 0L
+        val req = MediaLoadRequestData.Builder().setMediaInfo(info).setAutoplay(true).setCurrentTime(from).build()
+        c.load(req).setResultCallback { r ->
+            // 2103 = lo ha sustituido otro envío: no es un fallo
+            if (g != gen) return@setResultCallback
+            if (r.status.isSuccess) accepted = true
+            else if (r.status.statusCode != 2103 && !started) advance()
+        }
+        armWatchdog(g, if (o.converted) 30_000L else 20_000L)
     }
 
-    private fun armWatchdog(afterMs: Long) {
-        cancelWatchdog()
-        val r = Runnable {
-            watchdog = null
-            val cp = player ?: return@Runnable
-            val started = runCatching { cp.playbackState == Player.STATE_READY }.getOrDefault(false)
-            if (!started) advance("La TV se queda cargando")
+    // ------------------------------------------------------------------
+    // Vigilar
+    // ------------------------------------------------------------------
+
+    private val progress = RemoteMediaClient.ProgressListener { pos, _ ->
+        if (started && pos > 0) {
+            lastPosMs = pos
+            if (System.currentTimeMillis() - savedAt > 10_000) savePosition()
+            if (recoveries > 0 && System.currentTimeMillis() - playingSince > 60_000) recoveries = 0
         }
-        watchdog = r
-        mainH.postDelayed(r, afterMs)
+    }
+
+    private val callback = object : RemoteMediaClient.Callback() {
+        override fun onStatusUpdated() {
+            val s = client?.mediaStatus ?: return
+            val o = current ?: return
+            // De un vídeo anterior: no cuenta
+            val id = s.mediaInfo?.contentId
+            if (id != null && id != o.url) return
+            when (s.playerState) {
+                MediaStatus.PLAYER_STATE_PLAYING, MediaStatus.PLAYER_STATE_PAUSED -> if (!started) {
+                    started = true; failed = false
+                    playingSince = System.currentTimeMillis()
+                    cancelWatchdog()
+                    status = ""
+                }
+                MediaStatus.PLAYER_STATE_IDLE -> when (s.idleReason) {
+                    MediaStatus.IDLE_REASON_ERROR -> if (started || accepted) broken()
+                    MediaStatus.IDLE_REASON_FINISHED -> if (started) finished()
+                }
+            }
+        }
+
+        override fun onMediaError(e: MediaError) { if (!started && accepted) broken() }
+    }
+
+    /** La tele ha rechazado el vídeo, o se ha cortado a mitad. */
+    private fun broken() {
+        if (!started) return advance()
+        // Iba bien y se ha cortado: se pone otra vez por donde iba, con la misma
+        // versión; si insiste en cortarse, con la siguiente.
+        startMs = lastPosMs
+        started = false
+        val g = ++gen
+        if (recoveries++ < 2) {
+            status = "Se ha cortado; volviendo a ponerlo…"
+            mainH.postDelayed({ if (g == gen) load(idx) }, 1500)
+        } else advance()
+    }
+
+    private fun advance() {
+        cancelWatchdog()
+        if (idx + 1 < options.size) load(idx + 1)
+        else {
+            gen++
+            fail("La tele no puede con este enlace. Prueba con otro de la lista.")
+        }
+    }
+
+    /** La tele no siempre avisa: si no arranca en un rato, se prueba otra versión. */
+    private var watchdog: Runnable? = null
+
+    private fun armWatchdog(g: Int, ms: Long) {
+        cancelWatchdog()
+        watchdog = Runnable { if (g == gen && !started) advance() }.also { mainH.postDelayed(it, ms) }
     }
 
     private fun cancelWatchdog() {
@@ -316,61 +361,45 @@ object CastManager {
         watchdog = null
     }
 
-    private fun nextCandidate(error: PlaybackException) =
-        advance("La TV dio error (${error.errorCodeName})")
+    // ------------------------------------------------------------------
+    // Lo visto y el siguiente capítulo
+    // ------------------------------------------------------------------
 
-    /** Pasa al siguiente candidato, o explica que ya no queda ninguno. */
-    private fun advance(reason: String) {
-        cancelWatchdog()
-        val next = candidateIdx + 1
-        if (next < candidates.size) {
-            status = "$reason; probando ${candidates[next].label}…"
-            loadCandidate(next)
-            return
-        }
-        // Se mira ANTES de vaciar la lista: si lo último que se probó era el
-        // archivo original, el culpable casi siempre es su formato.
-        val wasOriginal = candidates.getOrNull(candidateIdx)?.converted == false
-        candidates = emptyList()
-        status = "$reason y no queda otra versión que probar. " + if (wasOriginal)
-            "Suele ser el formato: un Chromecast no reproduce MKV ni audio Dolby/DTS. " +
-                "Prueba otra fuente (mejor MP4) o dale a ver en el móvil."
-        else "Prueba otra fuente o dale a ver en el móvil."
+    private var savedAt = 0L
+
+    private fun savePosition() {
+        val c = playCtx
+        if (!started || c.tmdbId <= 0 || lastPosMs < 5000) return
+        savedAt = System.currentTimeMillis()
+        val dur = if (duration > 0) duration else (client?.streamDuration ?: 0L).coerceAtLeast(0L) / 1000.0
+        WatchStore.record(
+            c.tmdbId, c.type, c.season.takeIf { it > 0 }, c.episode.takeIf { it > 0 },
+            c.name, c.poster, lastPosMs / 1000.0, dur
+        )
     }
 
-    /** Lo que se está emitiendo lleva audio convertido (sonará seguro). */
-    val playingConverted: Boolean
-        get() = candidates.getOrNull(candidateIdx)?.converted == true
+    private fun finished() {
+        val c = playCtx
+        started = false
+        gen++
+        if (c.tmdbId > 0) WatchStore.markWatched(
+            c.tmdbId, c.type, c.season.takeIf { it > 0 }, c.episode.takeIf { it > 0 }, c.name, c.poster
+        )
+        if (c.type == "series" && c.episode > 0) next() else { status = "Se ha terminado."; title = "" }
+    }
 
-    // ------------------------------------------------------------------
-    // Utilidades
-    // ------------------------------------------------------------------
-
-    /** Tipo real del vídeo según la extensión de la URL. */
-    private fun mimeFor(url: String): String {
-        val last = url.substringAfterLast('/').substringBefore('?')
-        val name = runCatching { java.net.URLDecoder.decode(last, "UTF-8") }.getOrDefault(last)
-        return when (name.substringAfterLast('.', "").lowercase()) {
-            "webm" -> MimeTypes.VIDEO_WEBM
-            "mkv" -> MimeTypes.VIDEO_MATROSKA
-            "ts" -> MimeTypes.VIDEO_MP2T
-            "avi" -> "video/x-msvideo"
-            else -> MimeTypes.VIDEO_MP4 // mp4, m4v, mov y desconocidos
+    /** Pone el capítulo siguiente en la tele. */
+    fun next() {
+        savePosition()
+        cancelNext()
+        val g = ++gen
+        status = "Buscando el siguiente capítulo…"
+        cancelNext = Sources.next(playCtx, onStatus = { if (g == gen) status = it }) { url, ctx, err ->
+            if (g != gen) return@next
+            if (url != null && ctx != null) castUrl(url, ctx) else status = err ?: "No hay más capítulos por ahora."
         }
     }
 
-    /** Comprueba que el HLS de Real-Debrid existe de verdad antes de enviarlo. */
-    private fun validateHls(url: String?, onDone: (Boolean) -> Unit) {
-        if (url.isNullOrBlank()) return onDone(false)
-        Thread {
-            val ok = runCatching {
-                http.newCall(Request.Builder().url(url).build()).execute().use { r ->
-                    val head = runCatching { r.body?.source()?.readUtf8Line() ?: "" }.getOrDefault("")
-                    val type = r.header("Content-Type") ?: ""
-                    r.isSuccessful && (head.contains("#EXTM3U") || type.contains("mpegurl", true))
-                }
-            }.getOrDefault(false)
-            onDone(ok)
-        }.start()
-    }
+    /** Lo que se emite lleva el audio convertido (sonará seguro). */
+    val playingConverted: Boolean get() = current?.converted == true
 }

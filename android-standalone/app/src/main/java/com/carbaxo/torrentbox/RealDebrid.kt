@@ -18,7 +18,6 @@ import java.util.concurrent.TimeUnit
  */
 object RealDebrid {
     private const val API = "https://api.real-debrid.com/rest/1.0"
-    private const val VIDEO = "(?i)\\.(mp4|mkv|avi|m4v|webm|mov|wmv|mpg|mpeg|ts)$"
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
@@ -110,47 +109,18 @@ object RealDebrid {
 
     fun downloadIdFor(url: String): String? = idsByUrl[url]
 
-    /** Una versión transcodificada por Real-Debrid (siempre H.264 + AAC). */
-    data class Transcoded(val url: String, val kind: String)
-
     /**
-     * Versiones transcodificadas de un enlace ya generado con streamMagnet.
-     *
-     * Es la pieza clave para emitir a un Chromecast: la mayoría de releases
-     * llevan audio Dolby (AC3/EAC3) o DTS, que el receptor de Google Cast NO
-     * decodifica —se ve la imagen pero no se oye nada—. Real-Debrid reconvierte
-     * el archivo en sus servidores a H.264 + AAC, que sí suena.
-     *
-     * Devuelve las variantes en orden de preferencia para Cast:
-     *   hls (m3u8) -> liveMP4 -> h264WebM
-     * y, si no hay ninguna, el motivo para poder explicarlo en pantalla.
+     * Qué versiones de un vídeo ya resuelto se pueden mandar a la tele, de la mejor a
+     * la última. La elección la hace [CastPlan]; aquí solo se le pregunta a RD qué
+     * lleva el archivo por dentro y qué conversiones ofrece.
      */
-    fun transcodeVariants(url: String, onDone: (List<Transcoded>, String?) -> Unit) {
-        val id = idsByUrl[url] ?: return onDone(emptyList(), "el enlace no viene de Real-Debrid")
+    fun castPlan(url: String, onDone: (CastPlan.Plan) -> Unit) {
+        val id = idsByUrl[url]
         io.submit {
-            try {
-                val t = rd("GET", "/streaming/transcode/$id")
-                val out = ArrayList<Transcoded>()
-                // "apple" = HLS; el resto son streams progresivos ya convertidos
-                pickBest(t.optJSONObject("apple"))?.let { out.add(Transcoded(it, "hls")) }
-                pickBest(t.optJSONObject("liveMP4"))?.let { out.add(Transcoded(it, "mp4")) }
-                pickBest(t.optJSONObject("h264WebM"))?.let { out.add(Transcoded(it, "webm")) }
-                onDone(out, if (out.isEmpty()) "Real-Debrid no ofrece versión convertida de este archivo" else null)
-            } catch (e: Throwable) {
-                onDone(emptyList(), e.message ?: "Real-Debrid no pudo convertir el archivo")
-            }
+            val infos = id?.let { runCatching { rd("GET", "/streaming/mediaInfos/$it") }.getOrNull() }
+            val trans = id?.let { runCatching { rd("GET", "/streaming/transcode/$it") }.getOrNull() }
+            onDone(CastPlan.build(url, infos, trans, Prefs.languageOrder.toList()))
         }
-    }
-
-    /** De un bloque de calidades {full, 1080p, 720p…} coge la mejor disponible. */
-    private fun pickBest(o: JSONObject?): String? {
-        if (o == null) return null
-        o.optString("full", "").takeIf { it.isNotBlank() }?.let { return it }
-        for (k in o.keys()) {
-            val v = o.optString(k, "")
-            if (v.startsWith("http")) return v
-        }
-        return null
     }
 
     val configured: Boolean get() = token.isNotBlank()
@@ -282,93 +252,26 @@ object RealDebrid {
         cachedHashes = emptySet()
     }
 
-    /**
-     * Convierte un magnet en una URL directa (para ver o descargar).
-     * onDone(url, filename, error, progress): si url != null, listo; si
-     * progress != null, RD aún lo está descargando en sus servidores.
-     */
-    // Torrent RD ya creado por magnet, para que los reintentos (mientras RD
-    // descarga a sus servidores) no añadan el mismo torrent una y otra vez
-    private val torrentIdByMagnet = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** El camino de un magnet a un vídeo, comprimidos incluidos. Ver [RdResolver]. */
+    private val resolver = RdResolver(api = { m, p, f -> rdRaw(m, p, f) })
 
-    /**
-     * Enlace del fichero número [fileIdx] del torrent (el índice que da el addon),
-     * o null si no se puede situar.
-     *
-     * No vale usar el índice tal cual contra `links`: RD numera sus ficheros desde
-     * 1 sobre TODOS los del torrent, mientras que `links` trae solo los
-     * seleccionados (aquí, los vídeos). Hay que contar la POSICIÓN del fichero
-     * entre los seleccionados. Con el índice crudo, un pack con carátulas o
-     * subtítulos por medio devolvía el capítulo equivocado.
-     */
-    private fun linkAt(info: JSONObject, fileIdx: Int?): String? {
-        if (fileIdx == null) return null
-        val files = info.optJSONArray("files") ?: return null
-        val links = info.optJSONArray("links") ?: return null
-        var pos = 0
-        for (i in 0 until files.length()) {
-            val f = files.getJSONObject(i)
-            if (f.optInt("selected", 0) != 1) continue
-            if (f.optInt("id") == fileIdx + 1) return links.optString(pos).takeIf { it.isNotBlank() }
-            pos++
-        }
-        return null
+    /** Resuelve un enlace en un hilo aparte; [onDone] llega en ese mismo hilo. */
+    fun resolve(
+        magnet: String, fileIdx: Int? = null, season: Int? = null, episode: Int? = null,
+        quick: Boolean = false, pickFile: Boolean = false, onDone: (RdResolver.Out) -> Unit
+    ) {
+        io.submit { onDone(remember(resolver.resolve(magnet, fileIdx, season, episode, quick, pickFile))) }
     }
 
-    /**
-     * @param fileIdx si el enlace es un PACK y el addon ha dicho qué fichero es el
-     *   episodio pedido, su índice. Sin él se cogería el primer vídeo del torrent,
-     *   que en un pack de temporada es siempre el capítulo 1.
-     */
-    fun streamMagnet(magnet: String, fileIdx: Int? = null, onDone: (String?, String?, String?, Int?) -> Unit) {
-        io.submit {
-            try {
-                val id = torrentIdByMagnet[magnet] ?: run {
-                    val added = rd("POST", "/torrents/addMagnet", mapOf("magnet" to magnet))
-                    val nid = added.optString("id", "")
-                    if (nid.isNotBlank()) torrentIdByMagnet[magnet] = nid
-                    nid
-                }
-                if (id.isBlank()) return@submit onDone(null, null, "RD no aceptó el magnet.", null)
+    /** Abre un archivo elegido de un pack. [magnet] es el del pack entero. */
+    fun open(magnet: String, item: RdResolver.Item, onDone: (RdResolver.Out) -> Unit) {
+        io.submit { onDone(remember(resolver.open(magnet, item))) }
+    }
 
-                var info = rd("GET", "/torrents/info/$id")
-                var selected = false
-                fun selectVideos(inf: JSONObject) { selectVideoFiles(id, inf); selected = true }
-                if (info.optString("status") == "waiting_files_selection") selectVideos(info)
-
-                var tries = 0
-                while (tries++ < 12) {
-                    info = rd("GET", "/torrents/info/$id")
-                    val st = info.optString("status")
-                    if (st == "downloaded") break
-                    // Puede llegar aquí en magnet_conversion/queued antes de pedir selección
-                    if (st == "waiting_files_selection" && !selected) selectVideos(info)
-                    if (st in listOf("magnet_error", "error", "virus", "dead")) return@submit onDone(null, null, "RD no pudo procesar el torrent ($st).", null)
-                    Thread.sleep(1500)
-                }
-                if (info.optString("status") != "downloaded") {
-                    return@submit onDone(null, null, null, info.optInt("progress", 0))
-                }
-                val links = info.optJSONArray("links")
-                // El fichero que toca; si no se puede situar, el primero (que es lo
-                // que se hacía siempre): mejor el capítulo 1 que un error.
-                val link = linkAt(info, fileIdx)
-                    ?: if (links != null && links.length() > 0) links.getString(0)
-                    else return@submit onDone(null, null, "RD no devolvió enlaces.", null)
-                val un = rd("POST", "/unrestrict/link", mapOf("link" to link))
-                val dl = un.optString("download", "")
-                val fname = un.optString("filename", "").ifBlank { info.optString("filename", "video") }
-                if (dl.isBlank()) onDone(null, null, "No se pudo generar el enlace directo.", null)
-                else {
-                    un.optString("id", "").takeIf { it.isNotBlank() }?.let { idsByUrl[dl] = it }
-                    onDone(dl, fname, null, null)
-                }
-            } catch (e: Throwable) {
-                // Si el torrent cacheado ya no existe en RD, que el próximo intento lo re-añada
-                torrentIdByMagnet.remove(magnet)
-                onDone(null, null, e.message ?: "Error de Real-Debrid.", null)
-            }
-        }
+    /** Guarda el id de descarga: hace falta para pedir la versión para la tele. */
+    private fun remember(o: RdResolver.Out): RdResolver.Out {
+        if (o is RdResolver.Out.Play && o.downloadId.isNotBlank()) idsByUrl[o.url] = o.downloadId
+        return o
     }
 
     // ------------------------------------------------------------------
@@ -401,9 +304,6 @@ object RealDebrid {
             get() = status in listOf("magnet_conversion", "queued", "downloading", "compressing", "uploading")
     }
 
-    /** Un archivo ya listo dentro de un torrent (los packs traen varios). */
-    data class RdFile(val name: String, val bytes: Long, val link: String)
-
     /** El estado de RD, en castellano y sin jerga. */
     fun statusEs(st: String): String = when (st) {
         "magnet_conversion" -> "leyendo el magnet"
@@ -424,13 +324,14 @@ object RealDebrid {
 
     /** Marca en RD los archivos de vídeo del torrent (si no, se queda parado). */
     private fun selectVideoFiles(id: String, info: JSONObject) {
-        val files = info.optJSONArray("files")
-        val vids = ArrayList<String>()
-        if (files != null) for (i in 0 until files.length()) {
-            val f = files.getJSONObject(i)
-            if (Regex(VIDEO).containsMatchIn(f.optString("path"))) vids.add(f.optInt("id").toString())
+        val files = ArrayList<Packs.F>()
+        info.optJSONArray("files")?.let { fs ->
+            for (i in 0 until fs.length()) fs.getJSONObject(i).let {
+                files.add(Packs.F(it.optInt("id"), it.optString("path"), it.optLong("bytes")))
+            }
         }
-        rd("POST", "/torrents/selectFiles/$id", mapOf("files" to if (vids.isNotEmpty()) vids.joinToString(",") else "all"))
+        val vids = Packs.videos(files).joinToString(",") { it.id.toString() }
+        rd("POST", "/torrents/selectFiles/$id", mapOf("files" to vids.ifBlank { "all" }))
     }
 
     /**
@@ -478,7 +379,7 @@ object RealDebrid {
     fun torrents(onDone: (List<Torrent>?, String?) -> Unit) {
         io.submit {
             try {
-                val arr = rdArray("/torrents?limit=50")
+                val arr = rdArray("/torrents?limit=100")
                 val out = ArrayList<Torrent>()
                 for (i in 0 until arr.length()) {
                     val t = arr.getJSONObject(i)
@@ -525,98 +426,26 @@ object RealDebrid {
     }
 
     /**
-     * Los archivos listos de un torrent, con su enlace de RD (aún restringido).
-     * Los packs de temporada traen varios: así se puede elegir el episodio.
-     */
-    /**
-     * Los ficheros listos de un torrent, ordenados como los vería una persona
-     * (04x02 antes de 04x10). Los enlaces vienen en el MISMO orden que los
-     * archivos marcados, así que hay que emparejarlos por posición antes de
-     * ordenar.
-     */
-    private fun filesFrom(info: JSONObject): List<RdFile> {
-        val links = info.optJSONArray("links")
-        val chosen = ArrayList<Pair<String, Long>>()
-        info.optJSONArray("files")?.let { fs ->
-            for (i in 0 until fs.length()) {
-                val f = fs.getJSONObject(i)
-                if (f.optInt("selected", 0) == 1)
-                    chosen.add(f.optString("path").trimStart('/') to f.optLong("bytes", 0L))
-            }
-        }
-        val out = ArrayList<RdFile>()
-        for (i in 0 until (links?.length() ?: 0)) {
-            val meta = chosen.getOrNull(i)
-            out.add(RdFile(meta?.first ?: "Archivo ${i + 1}", meta?.second ?: 0L, links!!.getString(i)))
-        }
-        return out.sortedWith { a, b -> Search.naturalCompare(a.name, b.name) }
-    }
-
-    /**
      * Archivos de un torrent ya listo, **bloqueando** hasta tener la respuesta.
      *
-     * Existe para [RdEngine], que necesita los archivos de varios packs a la vez
-     * para repartirlos por episodio y ya está en un hilo de trabajo. Con la
-     * versión de callback habría que encadenar una espera por pack.
-     *
-     * NO llamar desde el hilo principal.
+     * Existe para [RdEngine], que necesita los archivos de varios packs a la vez y ya
+     * está en un hilo de trabajo. NO llamar desde el hilo principal.
      */
-    fun filesOfBlocking(id: String): List<RdFile> =
-        runCatching { filesFrom(rd("GET", "/torrents/info/$id")) }.getOrDefault(emptyList())
+    fun filesOfBlocking(id: String): List<RdResolver.Item> =
+        runCatching { resolver.items(rd("GET", "/torrents/info/$id")) }.getOrDefault(emptyList())
 
-    fun torrentFiles(id: String, onDone: (List<RdFile>?, String?) -> Unit) {
+    fun torrentFiles(id: String, onDone: (List<RdResolver.Item>?, String?) -> Unit) {
         io.submit {
             try {
                 val info = rd("GET", "/torrents/info/$id")
-                val out = filesFrom(info)
-                if (out.isEmpty()) onDone(null, "Todavía no hay nada listo: ${statusEs(info.optString("status"))}.")
-                else onDone(out, null)
+                val out = resolver.items(info)
+                when {
+                    out.isNotEmpty() -> onDone(out, null)
+                    info.optString("status") == "downloaded" -> onDone(null, RdResolver.COMPRESSED)
+                    else -> onDone(null, "Todavía no hay nada listo: ${statusEs(info.optString("status"))}.")
+                }
             } catch (e: Throwable) {
                 onDone(null, e.message ?: "Error de Real-Debrid.")
-            }
-        }
-    }
-
-    /**
-     * Abre un PACK: lo añade a la cuenta si hace falta, espera a que RD lo tenga y
-     * devuelve la lista de capítulos para poder elegir.
-     *
-     * Es lo que hace utilizables las series infantiles: el pack de temporada entra
-     * una vez y a partir de ahí cualquier capítulo se ve al instante. `streamMagnet`
-     * no sirve para esto porque coge el PRIMER vídeo, o sea siempre el capítulo 1.
-     *
-     * onDone(ficheros, error, progreso): si progreso != null, RD sigue bajándolo.
-     */
-    fun packFiles(magnet: String, onDone: (List<RdFile>?, String?, Int?) -> Unit) {
-        io.submit {
-            try {
-                val id = torrentIdByMagnet[magnet] ?: run {
-                    val added = rd("POST", "/torrents/addMagnet", mapOf("magnet" to magnet))
-                    val nid = added.optString("id", "")
-                    if (nid.isNotBlank()) torrentIdByMagnet[magnet] = nid
-                    nid
-                }
-                if (id.isBlank()) return@submit onDone(null, "Real-Debrid no aceptó el magnet.", null)
-
-                var info = rd("GET", "/torrents/info/$id")
-                if (info.optString("status") == "waiting_files_selection") selectVideoFiles(id, info)
-                var tries = 0
-                while (tries++ < 12) {
-                    info = rd("GET", "/torrents/info/$id")
-                    val st = info.optString("status")
-                    if (st == "downloaded") break
-                    if (st in BAD) return@submit onDone(null, "Real-Debrid no pudo con el pack: ${statusEs(st)}.", null)
-                    Thread.sleep(1500)
-                }
-                if (info.optString("status") != "downloaded")
-                    return@submit onDone(null, null, info.optInt("progress", 0))
-
-                val out = filesFrom(info)
-                if (out.isEmpty()) onDone(null, "El pack no trae ningún vídeo reconocible.", null)
-                else onDone(out, null, null)
-            } catch (e: Throwable) {
-                torrentIdByMagnet.remove(magnet)
-                onDone(null, e.message ?: "Error de Real-Debrid.", null)
             }
         }
     }

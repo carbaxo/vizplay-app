@@ -14,6 +14,9 @@ on:
       - master
       - claude/torrent-downloader-streaming-cqjddi
       - claude/android-app-links-error-jcy54f
+      # Las demás ramas de trabajo solo se COMPILAN y se prueban: publicar es cosa
+      # de las cuatro de arriba (ver PUBLICAR más abajo).
+      - 'claude/**'
     paths:
       - 'android-standalone/**'
       - '.github/workflows/android.yml'
@@ -35,6 +38,10 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # El APK publicado lo instalan solos los aparatos que ya tienen la app, así
+      # que solo se publica desde estas ramas o a mano.
+      PUBLICAR: ${{ github.event_name == 'workflow_dispatch' || contains(fromJSON('["refs/heads/main","refs/heads/master","refs/heads/claude/torrent-downloader-streaming-cqjddi","refs/heads/claude/android-app-links-error-jcy54f"]'), github.ref) }}
     defaults:
       run:
         working-directory: android-standalone
@@ -75,6 +82,9 @@ jobs:
             echo "::warning::Sin KEYSTORE_B64: el APK se firmara con la clave de depuracion y NO actualizara las instalaciones existentes."
           fi
 
+      - name: Pruebas
+        run: ./gradlew testDebugUnitTest --no-daemon
+
       - name: Build debug APK
         env:
           VIZPLAY_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -110,14 +120,14 @@ jobs:
       # Borra el release/tag anterior para que la FECHA en GitHub se refresque
       # (al reutilizar el mismo tag, GitHub congela la fecha de publicación).
       - name: Delete previous release so the date refreshes
-        if: github.event_name != 'pull_request'
+        if: env.PUBLICAR == 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release delete android-latest --yes --cleanup-tag -R "$GITHUB_REPOSITORY" || true
 
       - name: Publish APK to Release
-        if: github.event_name != 'pull_request'
+        if: env.PUBLICAR == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-latest

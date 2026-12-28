@@ -1,0 +1,109 @@
+package com.carbaxo.torrentbox
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+/**
+ * El mando de la tele: qué se está viendo, pausa, saltos y siguiente capítulo. Se
+ * puede salir y elegir otra cosa sin desconectar.
+ */
+@Composable
+fun CastScreen(onClose: () -> Unit) {
+    val cp = CastManager.player
+    var pos by remember { mutableLongStateOf(0L) }
+    var dur by remember { mutableLongStateOf(0L) }
+    var playing by remember { mutableStateOf(false) }
+    // Mientras se arrastra la barra manda el dedo; al soltar se salta UNA vez. Antes
+    // se mandaba un salto por cada píxel y la tele se atragantaba.
+    var drag by remember { mutableStateOf<Float?>(null) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            pos = runCatching { cp?.currentPosition ?: 0L }.getOrDefault(0L)
+            dur = runCatching { cp?.duration ?: 0L }.getOrDefault(0L).coerceAtLeast(0L)
+            playing = runCatching { cp?.isPlaying == true }.getOrDefault(false)
+            kotlinx.coroutines.delay(500)
+        }
+    }
+    BackHandler { onClose() }
+
+    fun seek(ms: Long) = runCatching { cp?.seekTo(ms.coerceIn(0L, if (dur > 0) dur else Long.MAX_VALUE)) }
+
+    Column(
+        Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState()).padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClose) { Icon(Icons.Filled.KeyboardArrowDown, "Volver a la app") }
+            Text(
+                "Viendo en ${CastManager.deviceName ?: "la tele"}", style = MaterialTheme.typography.titleSmall,
+                textAlign = TextAlign.Center, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            CastIconButton()
+        }
+        FadeImage(CastManager.poster, CastManager.title, Modifier.height(300.dp).aspectRatio(2f / 3f).clip(NfShape), ContentScale.Crop)
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(CastManager.title.ifBlank { "Elige algo para ver" }, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+            val c = CastManager.playCtx
+            if (c.episode > 0) Text("Temporada ${c.season} · Capítulo ${c.episode}", color = Muted, style = MaterialTheme.typography.bodyMedium)
+        }
+        AnimatedContent(CastManager.status, label = "estado") { s ->
+            if (s.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
+                if (!CastManager.failed) {
+                    CircularProgressIndicator(Modifier.size(18.dp), color = Accent, strokeWidth = 2.dp); Spacer(Modifier.width(10.dp))
+                }
+                Text(s, color = if (CastManager.failed) WarnAmber else Muted, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        if (CastManager.failed) Button(onClick = { CastManager.retry() }, shape = NfShape) { Text("Reintentar") }
+        if (CastManager.warning.isNotBlank()) Text(CastManager.warning, color = WarnAmber, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+
+        Column(Modifier.widthIn(max = 560.dp)) {
+            Slider(
+                value = drag ?: if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f,
+                onValueChange = { drag = it },
+                onValueChangeFinished = { drag?.let { f -> seek((f * dur).toLong()); pos = (f * dur).toLong() }; drag = null },
+                enabled = dur > 0,
+                colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent, inactiveTrackColor = Surface2)
+            )
+            Row(Modifier.fillMaxWidth()) {
+                Text(clock(drag?.let { (it * dur).toLong() } ?: pos), style = MaterialTheme.typography.labelSmall, color = Muted)
+                Spacer(Modifier.weight(1f))
+                Text(clock(dur), style = MaterialTheme.typography.labelSmall, color = Muted)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { seek(pos - 10_000) }, modifier = Modifier.size(56.dp)) { Icon(Icons.Filled.Replay10, "Atrás 10 segundos", Modifier.size(34.dp)) }
+            FilledIconButton(
+                onClick = { cp?.let { p -> runCatching { if (p.isPlaying) p.pause() else p.play() } } },
+                shape = CircleShape, modifier = Modifier.size(72.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White, contentColor = Color.Black)
+            ) { Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pausa" else "Reproducir", Modifier.size(40.dp)) }
+            IconButton(onClick = { seek(pos + 10_000) }, modifier = Modifier.size(56.dp)) { Icon(Icons.Filled.Forward10, "Adelante 10 segundos", Modifier.size(34.dp)) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (CastManager.playCtx.episode > 0) OutlinedButton(onClick = { CastManager.next() }, shape = NfShape) {
+                Icon(Icons.Filled.SkipNext, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Siguiente")
+            }
+            OutlinedButton(onClick = { CastManager.stop(); onClose() }, shape = NfShape) { Text("Parar") }
+            OutlinedButton(onClick = { CastManager.disconnect(); onClose() }, shape = NfShape) { Text("Desconectar") }
+        }
+    }
+}

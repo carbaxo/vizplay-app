@@ -2,6 +2,7 @@ package com.carbaxo.torrentbox
 
 import android.content.Context
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -10,78 +11,80 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Progreso de reproducción + "visto", por dispositivo y sincronizado con la
- * nube (states[perfil].progress, mismo esquema que la web).
+ * Lo visto y por dónde vas, guardado en el aparato y sincronizado con la nube
+ * (states[perfil].progress, mismo esquema que la web y el escritorio).
  *
- * key    = "movie:<tmdb>"  |  "series:<tmdb>:<season>:<episode>"
- * titleId= "movie:<tmdb>"  |  "series:<tmdb>"   (la web marca el título visto)
- * "visto" si position/duration > 0.9.
+ * Las reglas (qué es «visto», qué sale en Continuar viendo, cómo se juntan dos
+ * listas) están en [History]; aquí solo se guarda.
+ *
+ * Cada PERFIL tiene su copia en el aparato. Antes había una sola para todos, y al
+ * cambiar de perfil se pisaba con la de la nube: si la última subida no había
+ * llegado, se perdía.
  */
 object WatchStore {
-    data class Prog(
-        val key: String, val titleId: String, val tmdbId: Int, val type: String,
-        val season: Int?, val episode: Int?, val name: String, val poster: String?,
-        val position: Double, val duration: Double, val watched: Boolean, val updatedAt: String
-    )
 
     private lateinit var appCtx: Context
-    val list = mutableStateListOf<Prog>()
+    val list = mutableStateListOf<History.Prog>()
+
+    /** De quién es la lista cargada: "uid:perfil", o vacío sin sesión. */
+    private var scope = ""
 
     fun init(ctx: Context) {
         appCtx = ctx.applicationContext
-        val raw = sp().getString("progress", null) ?: return
-        runCatching { list.addAll(parse(JSONArray(raw))) }
+        scope = sp().getString("progressScope", "") ?: ""
+        list.clear(); list.addAll(readLocal(scope))
+        nextCache.clear(); loadNextCache()
     }
 
     private fun sp() = appCtx.getSharedPreferences("tcv_prefs", Context.MODE_PRIVATE)
-    private fun iso() = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+    private fun prefKey(s: String) = if (s.isBlank()) "progress" else "progress:$s"
+
+    private fun iso() = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
         .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date())
 
+    private fun readLocal(s: String): List<History.Prog> = runCatching {
+        parse(JSONArray(sp().getString(prefKey(s), null) ?: "[]"))
+    }.getOrDefault(emptyList())
+
     private fun persistLocal() {
-        sp().edit().putString("progress", toJson().toString()).apply()
+        sp().edit().putString(prefKey(scope), toJson().toString()).apply()
     }
 
-    fun toJson(): JSONArray {
-        val arr = JSONArray()
-        list.forEach { p ->
-            arr.put(JSONObject().apply {
-                put("key", p.key); put("titleId", p.titleId); put("tmdbId", p.tmdbId)
-                put("type", p.type); if (p.season != null) put("season", p.season)
-                if (p.episode != null) put("episode", p.episode)
-                put("name", p.name); if (p.poster != null) put("poster", p.poster)
-                put("position", p.position); put("duration", p.duration)
-                put("watched", p.watched); put("updatedAt", p.updatedAt)
-            })
-        }
-        return arr
-    }
+    private fun toJson(): JSONArray = JSONArray().apply { toMaps(list).forEach { put(JSONObject(it)) } }
 
-    fun parse(arr: JSONArray): List<Prog> {
-        val out = ArrayList<Prog>()
+    private fun parse(arr: JSONArray): List<History.Prog> {
+        val out = ArrayList<History.Prog>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val key = o.optString("key")
             if (key.isBlank()) continue
-            out.add(Prog(
-                key = key,
-                titleId = o.optString("titleId", key),
-                tmdbId = o.optInt("tmdbId", Regex("(\\d+)").find(o.optString("titleId"))?.value?.toIntOrNull() ?: 0),
-                type = if (o.optString("type") == "series" || key.startsWith("series")) "series" else "movie",
-                season = if (o.has("season")) o.optInt("season") else null,
-                episode = if (o.has("episode")) o.optInt("episode") else null,
-                name = o.optString("name", ""),
-                poster = o.optString("poster", "").takeIf { it.isNotBlank() && it != "null" },
-                position = o.optDouble("position", 0.0),
-                duration = o.optDouble("duration", 0.0),
-                watched = o.optBoolean("watched", false),
-                updatedAt = o.optString("updatedAt", "")
-            ))
+            out.add(
+                History.Prog(
+                    key = key,
+                    titleId = o.optString("titleId", key),
+                    tmdbId = o.optInt("tmdbId", Regex("(\\d+)").find(o.optString("titleId", key))?.value?.toIntOrNull() ?: 0),
+                    type = if (o.optString("type") == "series" || key.startsWith("series")) "series" else "movie",
+                    season = if (o.has("season")) o.optInt("season") else null,
+                    episode = if (o.has("episode")) o.optInt("episode") else null,
+                    name = History.cleanName(o.optString("name", "")),
+                    poster = o.optString("poster", "").takeIf { it.isNotBlank() && it != "null" },
+                    position = o.optDouble("position", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+                    duration = o.optDouble("duration", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+                    watched = o.optBoolean("watched", false),
+                    updatedAt = o.optString("updatedAt", ""),
+                    hidden = o.optBoolean("hidden", false)
+                )
+            )
         }
         return out
     }
 
+    /** Lo que se lee de Firestore, ya con forma de lista. */
+    fun parseMaps(maps: List<Map<String, Any?>>): List<History.Prog> =
+        parse(JSONArray().apply { maps.forEach { put(JSONObject(it)) } })
+
     /** Para escribir en Firestore (states[perfil].progress). */
-    fun toMaps(): List<Map<String, Any?>> = list.map { p ->
+    fun toMaps(ps: List<History.Prog>): List<Map<String, Any?>> = ps.map { p ->
         val m = HashMap<String, Any?>()
         m["key"] = p.key; m["titleId"] = p.titleId; m["tmdbId"] = p.tmdbId; m["type"] = p.type
         if (p.season != null) m["season"] = p.season
@@ -89,24 +92,57 @@ object WatchStore {
         m["name"] = p.name; if (p.poster != null) m["poster"] = p.poster
         m["position"] = p.position; m["duration"] = p.duration
         m["watched"] = p.watched; m["updatedAt"] = p.updatedAt
+        if (p.hidden) m["hidden"] = true
         m
     }
 
-    /** Sustituye el estado local por el de la nube (al elegir perfil). */
-    fun loadFromMaps(maps: List<Map<String, Any?>>) {
-        val arr = JSONArray()
-        maps.forEach { arr.put(JSONObject(it)) }
-        list.clear(); list.addAll(parse(arr)); persistLocal()
+    // ------------------------------------------------------------------
+    //  Perfiles y nube
+    // ------------------------------------------------------------------
+
+    /**
+     * Pasa a la lista de un perfil y le JUNTA lo que traiga la nube.
+     *
+     * Lo que se hubiera visto antes de tener cuenta (o con una versión anterior de
+     * la app, que no separaba por perfil) se incorpora al primer perfil que se
+     * elija, en vez de perderse.
+     *
+     * @return true si aquí había algo que la nube no tiene y hay que subirlo.
+     */
+    fun openProfile(uid: String, profileId: String, cloud: List<History.Prog>): Boolean {
+        val nuevo = "$uid:$profileId"
+        val anon = if (scope.isBlank()) list.toList() else readLocal("")
+        val mine = if (scope == nuevo) list.toList() else readLocal(nuevo)
+        val merged = History.merge(History.merge(mine, anon), cloud)
+        scope = nuevo
+        list.clear(); list.addAll(merged)
+        sp().edit().putString("progressScope", scope).remove(prefKey("")).apply()
+        persistLocal()
+        val enNube = cloud.associateBy { it.key }
+        return merged.any { it.updatedAt > (enNube[it.key]?.updatedAt ?: "") }
+    }
+
+    /** Junta lo que ha llegado de la nube con la lista abierta. */
+    fun mergeCloud(uid: String, profileId: String, cloud: List<History.Prog>) {
+        if (scope != "$uid:$profileId") return
+        val merged = History.merge(list.toList(), cloud)
+        if (merged == list.toList()) return
+        list.clear(); list.addAll(merged); persistLocal()
+    }
+
+    /** Al cerrar sesión: lo de esa cuenta deja de verse (sigue guardado). */
+    fun closeProfile() {
+        scope = ""
+        list.clear(); list.addAll(readLocal(""))
+        sp().edit().putString("progressScope", "").apply()
     }
 
     /**
-     * Cada subida a la nube manda la lista ENTERA. En disco se guarda siempre
-     * (es barato y local), pero a Firestore no se va más de una vez cada 30 s:
-     * con el autoguardado del reproductor, si no, serían seis escrituras por
-     * minuto durante toda la película, cada una con todo el historial dentro.
+     * En disco se guarda siempre (es barato y local), pero a la nube no se va más
+     * de una vez cada 30 s: con el autoguardado del reproductor, si no, serían seis
+     * escrituras por minuto durante toda la película.
      *
-     * Lo que SÍ sube en el momento es el "visto": es el cambio que importa que
-     * llegue al resto de aparatos, y pasa una vez por episodio, no cada 10 s.
+     * Lo que SÍ sube en el momento es el «visto» y lo que se toca a mano.
      */
     private var ultimaNube = 0L
     private const val NUBE_MIN_MS = 30_000L
@@ -116,117 +152,188 @@ object WatchStore {
         if (!forzar && ahora - ultimaNube < NUBE_MIN_MS) return
         ultimaNube = ahora
         // no-op si no hay sesión o perfil activo
-        runCatching { Sync.saveProgressCloud(toMaps()) }
+        runCatching { Sync.saveProgressCloud(list.toList()) }
     }
 
     /**
      * Sube ya lo que haya pendiente. Se llama al salir del reproductor: si no, la
-     * última posición podía quedarse esperando a que pasaran los 30 s que ya no
-     * iban a pasar.
+     * última posición podía quedarse esperando a que pasaran los 30 s.
      */
     fun flush() = subirNube(true)
 
-    private fun upsert(p: Prog) {
+    private fun upsert(p: History.Prog, forzar: Boolean) {
         val i = list.indexOfFirst { it.key == p.key }
         if (i >= 0) list.removeAt(i)
         list.add(0, p)
+        while (list.size > History.MAX) list.removeAt(list.size - 1)
         persistLocal()
-        subirNube(forzar = p.watched)
+        subirNube(forzar)
     }
 
-    /** Registra progreso de reproducción. */
-    fun record(tmdbId: Int, type: String, season: Int?, episode: Int?, name: String, poster: String?, position: Double, duration: Double) {
+    // ------------------------------------------------------------------
+    //  Apuntar
+    // ------------------------------------------------------------------
+
+    /** Registra por dónde va la reproducción (en segundos). */
+    fun record(
+        tmdbId: Int, type: String, season: Int?, episode: Int?,
+        name: String, poster: String?, position: Double, duration: Double
+    ) {
         if (tmdbId <= 0 || position < 5) return
+        val key = History.keyOf(tmdbId, type, season, episode)
+        val prev = progressFor(key)
         val isSeries = type == "series" && season != null
-        val titleId = "${if (isSeries) "series" else "movie"}:$tmdbId"
-        val key = if (isSeries) "series:$tmdbId:$season:${episode ?: 1}" else "movie:$tmdbId"
-        val watched = duration > 0 && position / duration > 0.9
-        upsert(Prog(key, titleId, tmdbId, if (isSeries) "series" else "movie", season, episode, name, poster, position, duration, watched, iso()))
+        val p = History.advance(
+            prev,
+            History.Prog(
+                key, History.titleIdOf(tmdbId, type, season), tmdbId,
+                if (isSeries) "series" else "movie", season, episode, name, poster,
+                position, duration, watched = false, updatedAt = iso()
+            )
+        )
+        upsert(p, forzar = p.watched && prev?.watched != true)
     }
 
     /**
-     * Marca algo como VISTO sin depender de la duración.
-     *
-     * [record] decide el "visto" con position/duration > 0.9, y eso falla justo
-     * cuando más importa: al terminar un vídeo, muchos reproductores dejan la
-     * posición en 0 o no llegan a saber la duración de un stream, así que el
-     * episodio que acabas de terminar entero se quedaba sin marcar. Cuando el
-     * reproductor dice que ha llegado al final no hay nada que deducir: está
-     * visto, y se apunta así.
-     *
-     * Se conserva la duración que ya hubiera guardada, que es la buena para la
-     * barra de progreso.
+     * Marca algo como VISTO: al llegar al final del vídeo o a mano. No depende de
+     * la duración, porque al terminar muchos reproductores dejan la posición en 0 o
+     * no llegan a saber cuánto dura un stream.
      */
     fun markWatched(tmdbId: Int, type: String, season: Int?, episode: Int?, name: String, poster: String?) {
         if (tmdbId <= 0) return
-        val isSeries = type == "series" && season != null
-        val titleId = "${if (isSeries) "series" else "movie"}:$tmdbId"
-        val key = keyOf(tmdbId, type, season, episode)
+        val key = History.keyOf(tmdbId, type, season, episode)
         val prev = progressFor(key)
         val dur = prev?.duration ?: 0.0
+        val isSeries = type == "series" && season != null
         upsert(
-            Prog(
-                key, titleId, tmdbId, if (isSeries) "series" else "movie", season, episode,
+            History.Prog(
+                key, History.titleIdOf(tmdbId, type, season), tmdbId,
+                if (isSeries) "series" else "movie", season, episode,
                 name.ifBlank { prev?.name ?: "" }, poster ?: prev?.poster,
-                position = if (dur > 0) dur else (prev?.position ?: 0.0),
-                duration = dur, watched = true, updatedAt = iso()
-            )
+                // Sin duración la posición va a 0: si se quedara la que hubiera, el
+                // capítulo contaría como «a medias».
+                position = dur, duration = dur, watched = true, updatedAt = iso()
+            ),
+            forzar = true
         )
     }
 
-    /**
-     * Olvida lo guardado de un episodio o una película: vuelve a estar "sin ver".
-     *
-     * Es la otra mitad de marcar a mano: si se puede marcar, tiene que poder
-     * desmarcarse, porque lo normal es equivocarse al pulsar.
-     */
+    /** Marca de una vez todos los capítulos de una temporada hasta [episode]. */
+    fun markUpTo(tmdbId: Int, season: Int, episode: Int, name: String, poster: String?) {
+        val now = iso()
+        for (e in 1..episode) {
+            val key = History.keyOf(tmdbId, "series", season, e)
+            val prev = progressFor(key)
+            if (prev?.watched == true) continue
+            val dur = prev?.duration ?: 0.0
+            list.removeAll { it.key == key }
+            list.add(
+                0, History.Prog(
+                    key, "series:$tmdbId", tmdbId, "series", season, e, name, poster ?: prev?.poster,
+                    position = dur, duration = dur, watched = true, updatedAt = now
+                )
+            )
+        }
+        // El último toca el reloj otra vez: es por donde se sigue
+        progressFor(History.keyOf(tmdbId, "series", season, episode))?.let { upsert(it.copy(updatedAt = iso()), true) }
+    }
+
+    /** Vuelve a dejar algo «sin ver». Queda una marca para que la nube no lo reviva. */
     fun forget(tmdbId: Int, type: String, season: Int?, episode: Int?) {
-        val i = list.indexOfFirst { it.key == keyOf(tmdbId, type, season, episode) }
-        if (i < 0) return
-        list.removeAt(i)
-        persistLocal()
-        subirNube(forzar = true)
+        val prev = progressFor(History.keyOf(tmdbId, type, season, episode)) ?: return
+        upsert(prev.copy(position = 0.0, watched = false, hidden = false, updatedAt = iso()), forzar = true)
     }
 
-    /** ¿Está marcado como visto? Vale para una película y para un episodio. */
+    /**
+     * Quita un título de «Continuar viendo» sin perder por dónde ibas: si lo vuelves
+     * a abrir, se puede reanudar.
+     */
+    fun hideFromContinue(titleId: String) {
+        val p = list.filter { it.titleId == titleId && !it.isBlank }.maxByOrNull { it.updatedAt } ?: return
+        upsert(p.copy(hidden = true, updatedAt = iso()), forzar = true)
+    }
+
+    // ------------------------------------------------------------------
+    //  Consultar
+    // ------------------------------------------------------------------
+
+    fun progressFor(key: String): History.Prog? = list.firstOrNull { it.key == key }
+
     fun isWatched(tmdbId: Int, type: String, season: Int?, episode: Int?): Boolean =
-        list.any { it.key == keyOf(tmdbId, type, season, episode) && it.watched }
+        progressFor(History.keyOf(tmdbId, type, season, episode))?.watched == true
 
-    private fun keyOf(tmdbId: Int, type: String, season: Int?, episode: Int?): String =
-        if (type == "series" && season != null) "series:$tmdbId:$season:${episode ?: 1}"
-        else "movie:$tmdbId"
-
-    fun isWatchedTitle(type: String, tmdbId: Int): Boolean {
-        val tid = "${if (type == "series") "series" else "movie"}:$tmdbId"
-        return list.any { it.titleId == tid && it.watched }
-    }
-
-    fun isWatchedEpisode(tmdbId: Int, season: Int, episode: Int): Boolean =
-        list.any { it.key == "series:$tmdbId:$season:$episode" && it.watched }
-
-    /** Progreso de un episodio/título (para reanudar / barra). */
-    fun progressFor(key: String): Prog? = list.firstOrNull { it.key == key }
-
-    /** En curso (para "Continuar viendo"). */
     /**
-     * Lo empezado y sin acabar. [type] ("movie"/"series") lo limita a ese tipo:
-     * en Descubrir, con el filtro en Series no tiene sentido ofrecer películas.
+     * La marca «✓ Visto» de la carátula. Solo en películas: una serie salía como
+     * vista en cuanto acababas UN capítulo.
      */
-    fun continueWatching(type: String? = null): List<Prog> = list
-        .filter { type == null || it.type == type }
-        .filter { !it.watched && it.position > 20 && (it.duration <= 0 || it.position / it.duration < 0.95) }
-        .sortedByDescending { it.updatedAt }
+    fun isWatchedTitle(type: String, tmdbId: Int): Boolean =
+        type != "series" && isWatched(tmdbId, "movie", null, null)
+
+    /** Por dónde seguir, en milisegundos; 0 si toca empezar desde el principio. */
+    fun resumeMs(tmdbId: Int, type: String, season: Int?, episode: Int?): Long =
+        progressFor(History.keyOf(tmdbId, type, season, episode))
+            ?.takeIf { it.inProgress }?.let { (it.position * 1000).toLong() } ?: 0L
+
+    /** Lo último que se vio de una serie, para abrir la ficha por ahí. */
+    fun lastEpisodeOf(tmdbId: Int): History.Prog? =
+        list.filter { it.titleId == "series:$tmdbId" && !it.isBlank }.maxByOrNull { it.updatedAt }
+
+    fun continueWatching(): List<History.Item> =
+        History.continueItems(list.toList()) { airedEpisodes(it) }
 
     /**
-     * Semillas para recomendaciones: títulos vistos/en curso, recientes. El
+     * Semillas para recomendaciones: títulos vistos o en curso, recientes. El
      * recorte a 6 va DESPUÉS de filtrar por tipo; si no, con el filtro en Series
-     * las seis últimas podían ser todas películas y no quedaría ninguna semilla.
+     * las seis últimas podían ser todas películas.
      */
-    fun seeds(type: String? = null): List<Pair<Int, String>> = list
-        .sortedByDescending { it.updatedAt }
+    fun seeds(type: String? = null): List<Pair<Int, String>> = History.titles(list.toList())
         .filter { type == null || it.type == type }
         .map { it.tmdbId to it.type }
         .distinct()
         .filter { it.first > 0 }
         .take(6)
+
+    // ------------------------------------------------------------------
+    //  Cuántos capítulos hay emitidos (para ofrecer el siguiente)
+    // ------------------------------------------------------------------
+
+    private val nextCache = mutableStateMapOf<Int, Map<Int, Int>>()
+    private val asked = HashMap<Int, Long>()
+    private const val TTL_MS = 6 * 3600_000L
+
+    /**
+     * Capítulos emitidos por temporada. Contesta con lo que haya guardado y, si es
+     * viejo, lo vuelve a pedir por detrás: al llegar, la pantalla se repinta sola.
+     */
+    private fun airedEpisodes(tmdbId: Int): Map<Int, Int>? {
+        val now = System.currentTimeMillis()
+        if (Tmdb.hasKey && now - (asked[tmdbId] ?: 0L) > TTL_MS) {
+            asked[tmdbId] = now
+            Tmdb.airedEpisodes(tmdbId) { eps ->
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    if (eps == null) asked.remove(tmdbId)
+                    else if (nextCache[tmdbId] != eps) { nextCache[tmdbId] = eps; saveNextCache() }
+                }
+            }
+        }
+        return nextCache[tmdbId]
+    }
+
+    private fun saveNextCache() {
+        val o = JSONObject()
+        nextCache.forEach { (id, eps) ->
+            o.put(id.toString(), JSONObject().apply { eps.forEach { (s, n) -> put(s.toString(), n) } })
+        }
+        sp().edit().putString("airedEpisodes", o.toString()).apply()
+    }
+
+    private fun loadNextCache() {
+        runCatching {
+            val o = JSONObject(sp().getString("airedEpisodes", null) ?: return)
+            for (id in o.keys()) {
+                val e = o.getJSONObject(id)
+                nextCache[id.toInt()] = e.keys().asSequence().associate { it.toInt() to e.getInt(it) }
+            }
+        }
+    }
 }

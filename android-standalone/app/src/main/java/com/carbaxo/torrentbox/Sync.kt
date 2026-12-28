@@ -278,6 +278,7 @@ object Sync {
         gsc?.signOut()
         email = null
         profiles.clear(); favorites.clear(); activeProfile = null; doc = emptyMap()
+        WatchStore.closeProfile()
         // El token de Real-Debrid es de la CUENTA, no del aparato. Si se quedara
         // aquí, la siguiente cuenta que entrara en este móvil heredaría el
         // Real-Debrid de la anterior (y quedaría suelto en un móvil ajeno).
@@ -293,6 +294,18 @@ object Sync {
         appCtx?.getSharedPreferences("tcv_prefs", Context.MODE_PRIVATE)?.getString("lastProfile", null)
     private fun rememberProfile(id: String) {
         appCtx?.getSharedPreferences("tcv_prefs", Context.MODE_PRIVATE)?.edit()?.putString("lastProfile", id)?.apply()
+    }
+
+    private var lastLoad = 0L
+
+    /**
+     * Vuelve a leer la cuenta al regresar a la app, para que lo visto en la tele
+     * salga en el móvil (y al revés) sin tener que cerrarla y abrirla.
+     */
+    fun refresh() {
+        if (!firebaseOk || uid() == null || loading) return
+        if (System.currentTimeMillis() - lastLoad < 30_000L) return
+        loadDoc()
     }
 
     /** Lee el documento completo del usuario (perfiles + estados + cuenta). */
@@ -322,10 +335,12 @@ object Sync {
 
             onMain {
                 doc = data
+                lastLoad = System.currentTimeMillis()
                 profiles.clear(); profiles.addAll(profs)
                 loading = false
                 if (profs.isNotEmpty()) {
-                    val pick = profs.firstOrNull { it.id == lastProfilePref() } ?: profs.first()
+                    val pick = profs.firstOrNull { it.id == (activeProfile?.id ?: lastProfilePref()) }
+                        ?: profs.first()
                     selectProfile(pick.id)
                 }
                 // El token de Real-Debrid va con la cuenta:
@@ -346,24 +361,16 @@ object Sync {
         rememberProfile(id)
         val states = doc["states"] as? Map<String, Any?>
         val state = states?.get(id) as? Map<String, Any?>
-        val favs = state?.get("favorites") as? List<Map<String, Any?>> ?: emptyList()
-        val out = favs.mapNotNull { f ->
-            val fid = f["id"]?.toString() ?: return@mapNotNull null
-            Fav(
-                id = fid,
-                tmdbId = Regex("(\\d+)").find(fid)?.value?.toIntOrNull() ?: 0,
-                title = f["title"]?.toString() ?: "",
-                year = f["year"]?.toString() ?: "",
-                poster = f["poster"]?.toString()?.takeIf { it.isNotBlank() && it != "null" },
-                type = if (f["type"]?.toString() == "series") "series" else "movie",
-                rating = (f["rating"] as? Number)?.toDouble() ?: 0.0
-            )
-        }
-        favorites.clear(); favorites.addAll(out)
+        favorites.clear()
+        favorites.addAll(parseFavs(state?.get("favorites") as? List<Map<String, Any?>> ?: emptyList()))
 
-        // Progreso / vistos del perfil -> WatchStore
+        // Lo visto se JUNTA con lo que haya en el aparato, no se sustituye: lo que
+        // se vio sin conexión, o lo último que no llegó a subir, no se pierde.
         val prog = state?.get("progress") as? List<Map<String, Any?>> ?: emptyList()
-        runCatching { WatchStore.loadFromMaps(prog) }
+        val u = uid()
+        if (u != null) runCatching {
+            if (WatchStore.openProfile(u, id, WatchStore.parseMaps(prog))) WatchStore.flush()
+        }
 
         // Aplica el idioma del perfil (settings.language) al orden local
         val settings = state?.get("settings") as? Map<String, Any?>
@@ -375,6 +382,57 @@ object Sync {
     }
 
     fun isFav(id: String) = favorites.any { it.id == id }
+
+    private fun parseFavs(maps: List<Map<String, Any?>>): List<Fav> = maps.mapNotNull { f ->
+        val fid = f["id"]?.toString() ?: return@mapNotNull null
+        Fav(
+            id = fid,
+            tmdbId = Regex("(\\d+)").find(fid)?.value?.toIntOrNull() ?: 0,
+            title = f["title"]?.toString() ?: "",
+            year = f["year"]?.toString() ?: "",
+            poster = f["poster"]?.toString()?.takeIf { it.isNotBlank() && it != "null" },
+            type = if (f["type"]?.toString() == "series") "series" else "movie",
+            rating = (f["rating"] as? Number)?.toDouble() ?: 0.0
+        )
+    }
+
+    /**
+     * Cambia UNA lista de un perfil leyendo antes lo que hay en la nube, dentro de
+     * una transacción.
+     *
+     * Antes se subía la lista entera de este aparato encima de la que hubiera, así
+     * que con el móvil y la tele abiertos a la vez el último en guardar borraba lo
+     * del otro.
+     */
+    @Suppress("UNCHECKED_CAST")
+    private fun editList(
+        pid: String, field: String,
+        onDone: (List<Map<String, Any?>>?) -> Unit = {},
+        change: (List<Map<String, Any?>>) -> List<Map<String, Any?>>
+    ) {
+        val u = uid() ?: return onDone(null)
+        val ref = db().collection("users").document(u)
+        db().runTransaction { tx ->
+            val states = tx.get(ref).data?.get("states") as? Map<String, Any?>
+            val state = states?.get(pid) as? Map<String, Any?>
+            val out = change(state?.get(field) as? List<Map<String, Any?>> ?: emptyList())
+            tx.set(
+                ref, mapOf("states" to mapOf(pid to mapOf(field to out)), "updatedAt" to iso()),
+                SetOptions.merge()
+            )
+            out
+        }.addOnCompleteListener { t ->
+            val out = if (t.isSuccessful) t.result else null
+            // La copia en memoria se pone al día: si no, al cambiar de perfil y
+            // volver aparecía lo que había al arrancar la app.
+            if (out != null) {
+                val states = (doc["states"] as? Map<String, Any?> ?: emptyMap()).toMutableMap()
+                states[pid] = (states[pid] as? Map<String, Any?> ?: emptyMap()) + (field to out)
+                doc = doc + ("states" to states)
+            }
+            onDone(out)
+        }
+    }
 
     // --- Gestión de perfiles desde el móvil (mismo esquema/límites que la web) ---
     private const val MAX_PROFILES = 5
@@ -432,33 +490,42 @@ object Sync {
         }
     }
 
-    /** Añade/quita favorito en el perfil activo y lo guarda (merge por perfil). */
+    /** Añade/quita favorito en el perfil activo y lo guarda. */
     fun toggleFavorite(t: Tmdb.Title, onDone: (Boolean) -> Unit = {}) {
-        val u = uid() ?: return onDone(false)
+        if (uid() == null) return onDone(false)
         val pid = activeProfile?.id ?: return onDone(false)
         val id = "tmdb:${t.tmdbId}"
-        if (isFav(id)) favorites.removeAll { it.id == id }
+        val quitar = isFav(id)
+        val antes = favorites.toList()
+        // En pantalla cambia ya; si luego no se puede guardar, se deshace
+        if (quitar) favorites.removeAll { it.id == id }
         else favorites.add(0, Fav(id, t.tmdbId, t.title, t.year, t.poster, t.type, t.rating))
-        val arr = favorites.map {
-            mapOf(
-                "id" to it.id, "title" to it.title, "year" to it.year,
-                "poster" to it.poster, "type" to it.type, "rating" to it.rating, "addedAt" to iso()
-            )
-        }
-        val docPatch = mapOf(
-            "states" to mapOf(pid to mapOf("favorites" to arr)),
-            "updatedAt" to iso()
+        val nuevo = mapOf(
+            "id" to id, "title" to t.title, "year" to t.year,
+            "poster" to t.poster, "type" to t.type, "rating" to t.rating, "addedAt" to iso()
         )
-        db().collection("users").document(u).set(docPatch, SetOptions.merge())
-            .addOnCompleteListener { onDone(it.isSuccessful) }
+        editList(pid, "favorites", onDone = { out ->
+            if (activeProfile?.id == pid) {
+                favorites.clear()
+                favorites.addAll(if (out != null) parseFavs(out) else antes)
+            }
+            onDone(out != null)
+        }) { actual ->
+            val resto = actual.filter { it["id"]?.toString() != id }
+            if (quitar) resto else listOf(nuevo) + resto
+        }
     }
 
-    /** Guarda el progreso/vistos del perfil activo en la nube (merge). */
-    fun saveProgressCloud(progress: List<Map<String, Any?>>) {
+    /** Guarda lo visto del perfil activo, juntándolo con lo que haya en la nube. */
+    fun saveProgressCloud(progress: List<History.Prog>) {
         val u = uid() ?: return
         val pid = activeProfile?.id ?: return
-        db().collection("users").document(u)
-            .set(mapOf("states" to mapOf(pid to mapOf("progress" to progress)), "updatedAt" to iso()), SetOptions.merge())
+        editList(pid, "progress", onDone = { out ->
+            // De vuelta, lo que hubieran visto mientras tanto en otro aparato
+            if (out != null && activeProfile?.id == pid) WatchStore.mergeCloud(u, pid, WatchStore.parseMaps(out))
+        }) { actual ->
+            WatchStore.toMaps(History.merge(progress, WatchStore.parseMaps(actual)))
+        }
     }
 
     /** Guarda el token de Real-Debrid a nivel de cuenta para compartirlo entre dispositivos. */

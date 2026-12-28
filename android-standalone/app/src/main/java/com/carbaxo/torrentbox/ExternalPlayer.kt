@@ -51,18 +51,39 @@ object ExternalPlayer {
             }
     }
 
+    /** Lo que se ha mandado fuera, para apuntar por dónde iba al volver. */
+    var pending: PlayCtx? = null
+
+    /**
+     * Lo que cuenta la otra app al cerrarse: (posición, duración) en milisegundos. Es
+     * lo que hace que «Continuar viendo» funcione también con VLC y con MX Player.
+     * (-1, -1) = lo ha visto hasta el final.
+     */
+    fun result(data: Intent?): Pair<Long, Long>? {
+        val x = data?.extras ?: return null
+        @Suppress("DEPRECATION")
+        fun num(vararg keys: String): Long? = keys.firstNotNullOfOrNull { (x.get(it) as? Number)?.toLong() }
+        if (x.getString("end_by") == "playback_completion") return -1L to -1L
+        val pos = num("extra_position", "position") ?: return null
+        val dur = num("extra_duration", "duration") ?: 0L
+        // VLC deja la posición a 0 cuando ha llegado al final
+        return if (pos <= 0 && dur > 0) -1L to -1L else pos to dur
+    }
+
     /**
      * Lanza la app externa. Devuelve un mensaje de error si no se pudo, o null
      * si se abrió bien.
      *
      * @param pkg app concreta (p. ej. [VLC]). null = que elija el usuario.
+     * @param launch cómo abrirla; con «para resultado» se sabe luego por dónde iba.
      */
     fun open(
         ctx: Context,
         url: String,
         title: String = "",
         positionMs: Long = 0L,
-        pkg: String? = null
+        pkg: String? = null,
+        launch: (Intent) -> Unit = { ctx.startActivity(it) }
     ): String? {
         if (url.isBlank()) return "No hay nada que reproducir."
         if (pkg != null && !installed(ctx, pkg)) {
@@ -75,6 +96,7 @@ object ExternalPlayer {
                 putExtra("title", title)              // lo entienden VLC y MX Player
                 putExtra("secure_uri", true)          // VLC: permite content://
             }
+            putExtra("return_result", true)           // MX Player: que diga por dónde iba
             if (positionMs > 0) {
                 // Ojo con el tipo: VLC lee "position" como LONG y MX Player como
                 // INT. Si se manda el que no es, la app ignora el extra y empieza
@@ -89,7 +111,7 @@ object ExternalPlayer {
             if (pkg != null) setPackage(pkg)
         }
         return try {
-            ctx.startActivity(if (pkg == null) Intent.createChooser(intent, "Abrir el vídeo con…") else intent)
+            launch(if (pkg == null) Intent.createChooser(intent, "Abrir el vídeo con…") else intent)
             null
         } catch (_: ActivityNotFoundException) {
             if (pkg != null) "${label(pkg)} no pudo abrir el vídeo."

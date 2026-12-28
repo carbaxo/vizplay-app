@@ -18,8 +18,11 @@ object RdDownloads {
      * @param magnet opcional pero recomendable: es lo que permite pedir un
      *   enlace nuevo si el actual caduca a mitad de la descarga.
      */
-    fun enqueue(ctx: Context, url: String, name: String, magnet: String = "") {
-        Downloads.add(ctx, url, name, magnet)
+    fun enqueue(
+        ctx: Context, url: String, name: String, magnet: String = "",
+        play: PlayCtx = PlayCtx(), fileIdx: Int? = null
+    ) {
+        Downloads.add(ctx, url, name, magnet, play, fileIdx)
     }
 
     /**

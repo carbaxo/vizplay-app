@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit
  */
 object Tmdb {
     const val IMG = "https://image.tmdb.org/t/p/w342"
-    const val BACKDROP = "https://image.tmdb.org/t/p/w780"
+    const val BACKDROP = "https://image.tmdb.org/t/p/w1280"
     const val STILL = "https://image.tmdb.org/t/p/w300"
     private const val REGION = "ES"
     // Idioma según las preferencias del usuario (con reserva a es-ES)
@@ -41,11 +41,24 @@ object Tmdb {
         val year: String,
         val poster: String?,
         val rating: Double,
-        val type: String // "movie" | "series"
-    )
+        val type: String, // "movie" | "series"
+        val overview: String = "",
+        val backdrop: String? = null
+    ) {
+        val key: String get() = "$type:$tmdbId"
+    }
 
     data class Season(val season: Int, val name: String, val episodes: Int)
-    data class Episode(val episode: Int, val name: String, val overview: String, val still: String?)
+    data class Episode(
+        val episode: Int, val name: String, val overview: String, val still: String?,
+        val runtime: Int = 0, val airDate: String = ""
+    ) {
+        /** Anunciado pero sin emitir: todavía no hay nada que ver. */
+        val upcoming: Boolean get() = airDate.isNotBlank() && airDate > today()
+    }
+
+    private fun today(): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
 
     data class Detail(
         val tmdbId: Int,
@@ -58,7 +71,9 @@ object Tmdb {
         val poster: String?,
         val rating: Double,
         val genres: List<String>,
-        val seasons: List<Season> = emptyList()
+        val seasons: List<Season> = emptyList(),
+        /** Minutos; 0 si no se sabe. */
+        val runtime: Int = 0
     )
 
     data class Row(val name: String, val items: List<Title>)
@@ -83,7 +98,7 @@ object Tmdb {
         else o.optString("name", o.optString("original_name"))
         if (title.isBlank()) return null
         val date = if (isMovie) o.optString("release_date") else o.optString("first_air_date")
-        val poster = o.optString("poster_path", "")
+        val poster = (if (o.isNull("poster_path")) "" else o.optString("poster_path"))
         return Title(
             tmdbId = o.optInt("id"),
             title = title,
@@ -91,7 +106,9 @@ object Tmdb {
             year = if (date.length >= 4) date.substring(0, 4) else "",
             poster = if (poster.isNotBlank()) IMG + poster else null,
             rating = (o.optDouble("vote_average", 0.0) * 10).toInt() / 10.0,
-            type = type
+            type = type,
+            overview = o.optString("overview"),
+            backdrop = if (o.isNull("backdrop_path")) null else BACKDROP + o.optString("backdrop_path")
         )
     }
 
@@ -160,8 +177,33 @@ object Tmdb {
         }
     }
 
+    /**
+     * Películas y series a la vez, en el orden de TMDB (lo más conocido primero).
+     * Quien busca un nombre no tiene por qué saber si es película o serie.
+     */
+    fun searchAll(query: String, onResult: (List<Title>?, String?) -> Unit) {
+        io.submit {
+            try {
+                val d = get("https://api.themoviedb.org/3/search/multi" +
+                    "?api_key=${BuildConfig.TMDB_KEY}&language=${L()}&include_adult=false&query=${enc(query)}&page=1")
+                val arr = d.optJSONArray("results")
+                val items = ArrayList<Title>()
+                if (arr != null) for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val type = when (o.optString("media_type")) { "movie" -> "movie"; "tv" -> "series"; else -> continue }
+                    mapTitle(o, type)?.let { items.add(it) }
+                }
+                onResult(items, null)
+            } catch (e: Throwable) { onResult(null, e.message ?: "Error de red.") }
+        }
+    }
+
+    /** Fichas ya leídas en esta sesión: volver a una sale al instante. */
+    private val details = java.util.concurrent.ConcurrentHashMap<String, Detail>()
+
     /** Ficha de un título. */
     fun detail(type: String, tmdbId: Int, onResult: (Detail?, String?) -> Unit) {
+        details["$type:$tmdbId:${L()}"]?.let { return onResult(it, null) }
         io.submit {
             try {
                 val tmdbType = if (type == "series") "tv" else "movie"
@@ -170,8 +212,8 @@ object Tmdb {
                 val date = if (isMovie) d.optString("release_date") else d.optString("first_air_date")
                 val genres = ArrayList<String>()
                 d.optJSONArray("genres")?.let { for (i in 0 until it.length()) genres.add(it.getJSONObject(i).optString("name")) }
-                val poster = d.optString("poster_path", "")
-                val back = d.optString("backdrop_path", "")
+                val poster = (if (d.isNull("poster_path")) "" else d.optString("poster_path"))
+                val back = (if (d.isNull("backdrop_path")) "" else d.optString("backdrop_path"))
                 // Temporadas (solo series): descarta especiales (season 0) y vacías
                 val seasons = ArrayList<Season>()
                 if (!isMovie) d.optJSONArray("seasons")?.let { arr ->
@@ -193,9 +235,10 @@ object Tmdb {
                         backdrop = if (back.isNotBlank()) BACKDROP + back else null,
                         poster = if (poster.isNotBlank()) IMG + poster else null,
                         rating = (d.optDouble("vote_average", 0.0) * 10).toInt() / 10.0,
-                        genres = genres.take(4),
-                        seasons = seasons
-                    ), null
+                        genres = genres.take(3),
+                        seasons = seasons,
+                        runtime = d.optInt("runtime", 0)
+                    ).also { details["$type:$tmdbId:${L()}"] = it }, null
                 )
             } catch (e: Throwable) { onResult(null, e.message ?: "Error de red.") }
         }
@@ -259,6 +302,33 @@ object Tmdb {
         }
     }
 
+    /**
+     * Capítulos YA EMITIDOS de cada temporada, para saber cuál es el siguiente. TMDB
+     * cuenta también los anunciados: sin recortar por el último emitido, al ponerte
+     * al día con una serie se te ofrecería un capítulo que aún no existe.
+     */
+    fun airedEpisodes(tmdbId: Int, onResult: (Map<Int, Int>?) -> Unit) {
+        io.submit {
+            try {
+                val d = get("https://api.themoviedb.org/3/tv/$tmdbId?api_key=${BuildConfig.TMDB_KEY}&language=${L()}")
+                val last = d.optJSONObject("last_episode_to_air")
+                val ls = last?.optInt("season_number", 0) ?: 0
+                val le = last?.optInt("episode_number", 0) ?: 0
+                val out = HashMap<Int, Int>()
+                d.optJSONArray("seasons")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val s = arr.getJSONObject(i)
+                        val num = s.optInt("season_number", 0)
+                        val eps = s.optInt("episode_count", 0)
+                        if (num <= 0 || eps <= 0) continue
+                        if (num < ls) out[num] = eps else if (num == ls) out[num] = le
+                    }
+                }
+                onResult(out)
+            } catch (_: Throwable) { onResult(null) }
+        }
+    }
+
     /** IMDb id (ttXXXXXXX) de un título, necesario para Torrentio. */
     fun imdbId(type: String, tmdbId: Int, onResult: (String?) -> Unit) {
         io.submit {
@@ -280,12 +350,14 @@ object Tmdb {
                 val out = ArrayList<Episode>()
                 if (arr != null) for (i in 0 until arr.length()) {
                     val e = arr.getJSONObject(i)
-                    val still = e.optString("still_path", "")
+                    val still = (if (e.isNull("still_path")) "" else e.optString("still_path"))
                     out.add(Episode(
                         episode = e.optInt("episode_number"),
                         name = e.optString("name", "Episodio ${e.optInt("episode_number")}"),
                         overview = e.optString("overview", ""),
-                        still = if (still.isNotBlank()) STILL + still else null
+                        still = if (still.isNotBlank()) STILL + still else null,
+                        runtime = e.optInt("runtime", 0),
+                        airDate = if (e.isNull("air_date")) "" else e.optString("air_date")
                     ))
                 }
                 onResult(out, null)

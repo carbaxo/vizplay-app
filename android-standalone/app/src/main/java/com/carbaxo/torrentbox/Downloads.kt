@@ -72,6 +72,13 @@ object Downloads {
         val total: Long = 0L,
         val state: String = QUEUED,
         val error: String = "",
+        /**
+         * Qué título es, para que verlo descargado cuente en «Continuar viendo» igual
+         * que en streaming. Vacío en los vídeos sueltos.
+         */
+        val ctx: PlayCtx = PlayCtx(),
+        /** Qué archivo del torrent es, para pedir EL MISMO al renovar el enlace. */
+        val fileIdx: Int? = null,
         /** Solo en memoria: bytes/s de la última medición. */
         val speed: Long = 0L
     ) {
@@ -145,7 +152,13 @@ object Downloads {
                             bytes = o.optLong("bytes"),
                             total = o.optLong("total"),
                             state = o.optString("state", QUEUED),
-                            error = o.optString("error")
+                            error = o.optString("error"),
+                            ctx = PlayCtx(
+                                tmdbId = o.optInt("tmdbId", -1), type = o.optString("type", "movie"),
+                                season = o.optInt("season", -1), episode = o.optInt("episode", -1),
+                                name = o.optString("title"), poster = o.optString("poster").ifBlank { null }
+                            ),
+                            fileIdx = o.optInt("fileIdx", -1).takeIf { it >= 0 }
                         )
                     )
                 }
@@ -167,6 +180,10 @@ object Downloads {
                     .put("url", j.url).put("magnet", j.magnet)
                     .put("bytes", j.bytes).put("total", j.total)
                     .put("state", j.state).put("error", j.error)
+                    .put("tmdbId", j.ctx.tmdbId).put("type", j.ctx.type)
+                    .put("season", j.ctx.season).put("episode", j.ctx.episode)
+                    .put("title", j.ctx.name).put("poster", j.ctx.poster ?: "")
+                    .put("fileIdx", j.fileIdx ?: -1)
             )
         }
         prefs()?.edit()?.putString(KEY, arr.toString())?.apply()
@@ -292,12 +309,20 @@ object Downloads {
      * Encola una descarga. [magnet] es opcional pero muy recomendable: es lo que
      * permite pedirle a Real-Debrid un enlace nuevo si el actual caduca.
      */
-    fun add(ctx: Context, url: String, name: String, magnet: String = ""): String {
+    fun add(
+        ctx: Context, url: String, name: String, magnet: String = "",
+        play: PlayCtx = PlayCtx(), fileIdx: Int? = null
+    ): String {
         init(ctx)
         val target = createTarget(ctx, name)
         val id = java.util.UUID.randomUUID().toString()
         synchronized(jobs) {
-            jobs.add(Job(id = id, name = name.ifBlank { safeName(name) }, file = target, url = url, magnet = magnet))
+            jobs.add(
+                Job(
+                    id = id, name = name.ifBlank { safeName(name) }, file = target, url = url,
+                    magnet = magnet, ctx = play, fileIdx = fileIdx
+                )
+            )
         }
         save(force = true); publish()
         start(ctx, id)
@@ -488,11 +513,14 @@ object Downloads {
      * Pide a Real-Debrid un enlace nuevo para el mismo magnet. Bloqueante a
      * propósito: se llama desde el hilo de E/S del Worker.
      */
-    internal fun freshUrl(magnet: String): String? {
-        if (magnet.isBlank()) return null
+    internal fun freshUrl(job: Job): String? {
+        if (job.magnet.isBlank()) return null
         val out = AtomicReference<String?>(null)
         val latch = CountDownLatch(1)
-        RealDebrid.streamMagnet(magnet) { url, _, _, _ -> out.set(url); latch.countDown() }
+        RealDebrid.resolve(
+            job.magnet, job.fileIdx,
+            job.ctx.season.takeIf { it > 0 }, job.ctx.episode.takeIf { it > 0 }
+        ) { r -> out.set((r as? RdResolver.Out.Play)?.url); latch.countDown() }
         runCatching { latch.await(120, TimeUnit.SECONDS) }
         return out.get()
     }
@@ -608,7 +636,7 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                     if (!renewed && job.magnet.isNotBlank()) {
                         renewed = true
                         Downloads.mark(id, Downloads.RUNNING, "Renovando el enlace en Real-Debrid…")
-                        val fresh = Downloads.freshUrl(job.magnet)
+                        val fresh = Downloads.freshUrl(job)
                         if (fresh != null && fresh != url) {
                             url = fresh
                             Downloads.setUrl(id, fresh)

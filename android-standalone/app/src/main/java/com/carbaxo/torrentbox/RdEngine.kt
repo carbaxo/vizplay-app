@@ -36,7 +36,7 @@ object RdEngine {
      * consulta es una llamada más a la API por cada pack y cada episodio que se
      * abre.
      */
-    private val filesCache = ConcurrentHashMap<String, List<RealDebrid.RdFile>>()
+    private val filesCache = ConcurrentHashMap<String, List<RdResolver.Item>>()
 
     /** Palabras del título que valen para comparar (fuera artículos y ruido). */
     private fun tokens(s: String): List<String> =
@@ -76,7 +76,7 @@ object RdEngine {
         magnet = Search.buildMagnet(t.hash, t.name),
         // Lo que se añade a mano aquí es casi siempre castellano; si el nombre lo
         // dice, se respeta lo que diga.
-        lang = Lang.detectFromTitle(t.name) ?: "es",
+        lang = Lang.detectFromTitle(t.name) ?: "es-ES",
         quality = Search.quality(t.name),
         engine = Search.ENGINE_RD,
         info = if (t.ready) "✅ en tu Real-Debrid" else "⏳ en tu Real-Debrid (${RealDebrid.statusEs(t.status)})",
@@ -127,8 +127,8 @@ object RdEngine {
                 infoHash = t.hash,
                 seeders = t.seeders,
                 sizeBytes = f.bytes,
-                magnet = Search.buildMagnet(t.hash, nombre),
-                lang = Lang.detectFromTitle(combinado) ?: "es",
+                magnet = Search.buildMagnet(t.hash, t.name),
+                lang = Lang.detectFromTitle(combinado) ?: "es-ES",
                 quality = Search.quality(combinado),
                 engine = Search.ENGINE_RD,
                 // El "%02d" se resuelve APARTE. Aplicando .format() sobre la
@@ -137,7 +137,7 @@ object RdEngine {
                 info = "✅ en tu Real-Debrid · " + "%dx%02d".format(ep.first, ep.second) +
                     " del pack «${t.name.take(40)}»",
                 pack = false,
-                fileLink = f.link
+                fileIdx = f.fileId - 1
             )
         }
     }

@@ -12,7 +12,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -32,6 +42,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -52,21 +65,6 @@ import coil.compose.AsyncImage
 
 private val mainHandler = Handler(Looper.getMainLooper())
 private fun onMain(block: () -> Unit) = mainHandler.post(block)
-private fun onMainDelayed(ms: Long, block: () -> Unit) = mainHandler.postDelayed(block, ms)
-
-/** Estado de la ventana flotante mientras Real-Debrid prepara un enlace. */
-data class Prep(
-    val download: Boolean,
-    val msg: String,
-    val error: String? = null,
-    /** Magnet del enlace: si RD falla, se puede añadir a mano a la cuenta. */
-    val magnet: String = "",
-    /** Real-Debrid está bajándolo a sus servidores (no lo tenía en caché). */
-    val atRd: Boolean = false
-)
-
-// Paleta al estilo de la web (morado Stremio)
-// La paleta, la tipografia y la forma de los botones estan en Theme.kt
 
 // AppCompatActivity: el diálogo "emitir a…" de Chromecast lo exige
 class MainActivity : AppCompatActivity() {
@@ -79,6 +77,7 @@ class MainActivity : AppCompatActivity() {
         Downloads.init(this)   // descargas propias (pausar/continuar)
         Iptv.init(this)        // hace falta para la lista importada, que va a fichero
         Iptv.load()            // canales de TV (lista integrada o la del usuario)
+        Sources.init(this)
         WatchStore.init(this)
         RealDebrid.init(this)
         // Chromecast: sesión global, se elige la TV antes de abrir nada
@@ -108,15 +107,16 @@ class MainActivity : AppCompatActivity() {
             ) {
                 Surface(Modifier.fillMaxSize(), color = Bg) {
                     AppScreen(
-                        onPlayUrl = { url, c -> startActivity(playerIntent(c).putExtra("url", url)) },
-                        // "Ver" con TV conectada: el reproductor no se abre, se
-                        // resuelve el enlace y se manda a la TV desde el momento
-                        // en que se pulsa (con su estado en pantalla).
-                        onCastMagnet = { magnet, idx, c -> CastManager.castMagnet(magnet, c, idx) }
+                        onPlayUrl = { url, c -> startActivity(playerIntent(c).putExtra("url", url)) }
                     )
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Sync.refresh()   // lo visto en otro aparato mientras la app estaba cerrada
     }
 
     /**
@@ -171,47 +171,19 @@ data class PlayCtx(
     fun withSource(r: Search.Result) = copy(engine = r.engine, quality = r.quality, lang = r.lang)
 }
 
-/**
- * Lo que recuerda cada pestaña mientras la app vive.
- *
- * Hace falta porque la ficha de detalle se pinta con un `return`: la pantalla de
- * la pestaña SALE de la composición y se lleva con ella todo su `remember`. Al
- * volver con "atrás", la búsqueda aparecía vacía y Descubrir volvía a pedir los
- * catálogos, así que no parecía que volvieras a la pantalla anterior sino al
- * principio de la app. Guardándolo aquí, "atrás" la devuelve tal y como estaba,
- * incluido por dónde ibas en la lista.
- */
-class BuscarState {
-    var query by mutableStateOf("")
-    var type by mutableStateOf("movie")
-    var results by mutableStateOf<List<Tmdb.Title>>(emptyList())
-    var status by mutableStateOf("")
-    val lista = LazyListState()
-}
-
-class DescubrirState {
-    var rows by mutableStateOf<List<Tmdb.Row>>(emptyList())
-    var status by mutableStateOf(if (Tmdb.hasKey) "Cargando catálogos…" else "")
-    var browse by mutableStateOf<Pair<String, String>?>(null)
-    val recs = mutableStateListOf<Tmdb.Title>()
-    /** (tipo, infantil) cuyos catálogos ya están cargados: no se vuelven a pedir. */
-    var cargadoPara: Pair<String, Boolean>? = null
-    val lista = LazyListState()
-}
-
 private enum class Tab(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
-    DISCOVER("Descubrir", Icons.Filled.Explore),
+    DISCOVER("Inicio", Icons.Filled.Home),
     SEARCH("Buscar", Icons.Filled.Search),
+    LIBRARY("Biblioteca", Icons.Filled.VideoLibrary),
     LIVE("En directo", Icons.Filled.LiveTv),
     DOWNLOADS("Descargas", Icons.Filled.Download),
     SETTINGS("Ajustes", Icons.Filled.Settings)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit, onCastMagnet: (String, Int?, PlayCtx) -> Unit) {
+fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit) {
     var tab by remember { mutableStateOf(Tab.DISCOVER) }
-    var detail by remember { mutableStateOf<Tmdb.Title?>(null) }
+    var detail by remember { mutableStateOf<OpenReq?>(null) }
     var catalogType by remember { mutableStateOf("movie") }
     var showCastScreen by remember { mutableStateOf(false) }
     var showProfiles by remember { mutableStateOf(false) }
@@ -224,13 +196,29 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit, onCastMagnet: (String, Int?,
     var playerMsg by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
     val ctx = LocalContext.current
 
+    LaunchedEffect(CastManager.openRemote) {
+        if (CastManager.openRemote) { CastManager.openRemote = false; showCastScreen = true }
+    }
     // Si Play Services no estaba listo al arrancar, se reintenta al pintar
     LaunchedEffect(Unit) { CastManager.init(ctx) }
 
     // Con TV conectada todo va a la TV; si no, al reproductor del móvil
+    // Al volver de VLC o MX Player se apunta por dónde iba
+    val external = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val c = ExternalPlayer.pending ?: return@rememberLauncherForActivityResult
+        ExternalPlayer.pending = null
+        val (pos, dur) = ExternalPlayer.result(r.data) ?: return@rememberLauncherForActivityResult
+        val s = c.season.takeIf { it > 0 }
+        val e = c.episode.takeIf { it > 0 }
+        if (pos < 0) WatchStore.markWatched(c.tmdbId, c.type, s, e, c.name, c.poster)
+        else WatchStore.record(c.tmdbId, c.type, s, e, c.name, c.poster, pos / 1000.0, dur / 1000.0)
+        WatchStore.flush()
+    }
     fun openExternal(url: String, c: PlayCtx, pkg: String? = null) {
-        val err = ExternalPlayer.open(ctx, url, c.name, c.resumeMs, pkg)
-        if (err == null) { detail = null; return }
+        ExternalPlayer.pending = c
+        val name = c.name + if (c.episode > 0) " T${c.season} E${c.episode}" else ""
+        val err = ExternalPlayer.open(ctx, url, name, c.resumeMs, pkg) { external.launch(it) }
+        if (err == null) return
         playerMsg = Triple(
             "Reproductor externo", err,
             pkg == ExternalPlayer.VLC && !ExternalPlayer.vlcInstalled(ctx)
@@ -253,7 +241,6 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit, onCastMagnet: (String, Int?,
             playerMsg = Triple("Emitir con VLC", err, !ExternalPlayer.vlcInstalled(ctx))
             return
         }
-        detail = null
         playerMsg = Triple(
             "Emitir con VLC",
             "Ya está abierto en VLC. Ahora pulsa el icono de emitir (📺) arriba en VLC y " +
@@ -267,7 +254,7 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit, onCastMagnet: (String, Int?,
         when {
             // TV elegida arriba + "emitir con VLC" en Ajustes
             CastManager.connected && Prefs.castWithVlc -> castViaVlc(url, c)
-            CastManager.connected -> { CastManager.castUrl(url, c); showCastScreen = true; detail = null }
+            CastManager.connected -> { CastManager.castUrl(url, c); showCastScreen = true }
             // Reproductor externo (VLC, MX Player…) según Ajustes → Reproducción
             Prefs.playerMode == Prefs.PLAYER_VLC -> openExternal(url, c, ExternalPlayer.VLC)
             Prefs.playerMode == Prefs.PLAYER_EXTERNAL -> openExternal(url, c)
@@ -275,10 +262,6 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit, onCastMagnet: (String, Int?,
             else -> onPlayUrl(url, c)
         }
     }
-    fun cast(magnet: String, idx: Int?, c: PlayCtx) {
-        onCastMagnet(magnet, idx, c); showCastScreen = true; detail = null
-    }
-
     // Modo infantil: el perfil activo marca kids. Los catálogos se filtran a
     // géneros familiares, pero **Buscar sí está**: sin buscador no se puede pedir
     // una serie por su nombre, que es justo lo que se quiere hacer con los niños.
@@ -352,27 +335,8 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit, onCastMagnet: (String, Int?,
         onManage = { showProfiles = false; detail = null; tab = Tab.SETTINGS }
     )
 
-    // Mando de la TV a pantalla completa (mientras se emite)
-    if (showCastScreen && CastManager.connected) {
-        CastScreen(onClose = { showCastScreen = false })
-        return
-    }
-
-    // Ficha de detalle a pantalla completa
-    val d = detail
-    if (d != null) {
-        DetailScreen(
-            title = d,
-            onBack = { detail = null },
-            onPlayUrl = { url, c -> play(url, c) },
-            onCastMagnet = { magnet, idx, c -> cast(magnet, idx, c) },
-            onOpenDownloads = { tab = Tab.DOWNLOADS; detail = null }
-        )
-        return
-    }
-
     // Con el mando, "atrás" vuelve a Descubrir en vez de cerrar la app
-    BackHandler(enabled = tab != Tab.DISCOVER) { tab = Tab.DISCOVER }
+    BackHandler(enabled = tab != Tab.DISCOVER && detail == null) { tab = Tab.DISCOVER }
 
     // Botón de Chromecast siempre visible: se elige la TV ANTES de abrir
     // ningún título, igual que en HBO o Netflix.
@@ -383,11 +347,6 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit, onCastMagnet: (String, Int?,
         ) {
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                 Wordmark(MaterialTheme.typography.titleLarge)
-                // En la tele, el título dice también en qué sección estás
-                if (Tv.isTv) Text(
-                    "  ·  ${tab.label}", color = Muted,
-                    style = MaterialTheme.typography.titleMedium
-                )
             }
             if (CastManager.connected) {
                 Text(
@@ -404,34 +363,36 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit, onCastMagnet: (String, Int?,
 
     // Barra "emitiendo": abre el mando de la TV
     val castBar: @Composable () -> Unit = {
-        if (CastManager.connected && CastManager.title.isNotBlank()) {
+        AnimatedVisibility(CastManager.title.isNotBlank() || CastManager.status.isNotBlank()) {
             Row(
-                Modifier.fillMaxWidth().background(Color(0xFF1B2A25))
-                    .tvClickable(RoundedCornerShape(0.dp), scale = 1f) { showCastScreen = true }
+                Modifier.fillMaxWidth().background(Surface2)
+                    .tvClickable(RoundedCornerShape(0.dp), scale = 1f) { if (CastManager.connected) showCastScreen = true }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Filled.Cast, contentDescription = null, tint = OkGreen)
+                Icon(Icons.Filled.Cast, contentDescription = null, tint = Color.White)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
+                    if (CastManager.title.isNotBlank()) Text(
                         CastManager.title, style = MaterialTheme.typography.labelLarge,
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        CastManager.status.ifBlank { "Emitiendo en ${CastManager.deviceName ?: "la TV"}" },
-                        style = MaterialTheme.typography.labelSmall, color = Muted,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                        CastManager.status.ifBlank { "Viéndose en ${CastManager.deviceName ?: "la tele"}" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (CastManager.failed) WarnAmber else Muted,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis
                     )
                 }
-                Text("Abrir ›", color = Accent, style = MaterialTheme.typography.labelMedium)
+                if (CastManager.connected) Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Abrir el mando")
             }
         }
     }
 
-    val content: @Composable () -> Unit = {
-        when (tab) {
+    val screen: @Composable (Tab) -> Unit = { t ->
+        when (t) {
             Tab.DISCOVER -> DiscoverScreen(descubrir, catalogType, { catalogType = it }, kids = kids, onOpen = { detail = it })
+            Tab.LIBRARY -> LibraryScreen(onOpen = { detail = it })
             // Buscar también con perfil infantil: antes llevaba al catálogo
             // filtrado, y así no había forma de pedir una serie por su nombre.
             Tab.SEARCH -> SearchScreen(buscar, onOpen = { detail = it })
@@ -444,56 +405,112 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit, onCastMagnet: (String, Int?,
                         .putExtra(YtPlayerActivity.EXTRA_URL, YouTube.embedUrl(yt))
                 ) else play(ch.url, PlayCtx(name = ch.clean))
             }
-            Tab.DOWNLOADS -> DownloadsScreen { u -> play(u, PlayCtx()) }
+            Tab.DOWNLOADS -> DownloadsScreen { u, c -> play(u, c) }
             Tab.SETTINGS -> SettingsScreen()
         }
     }
 
-    if (Tv.isTv) {
-        // TELE: las secciones van en una columna a la izquierda (como Stremio
-        // para TV). Con el mando se llega a ellas yendo a la izquierda desde
-        // cualquier sitio, y siempre se ve cuál está activa.
-        Row(Modifier.fillMaxSize().background(Bg)) {
-            TvNavRail(visibleTabs, tab, onProfiles = { showProfiles = true }) { tab = it }
-            Column(Modifier.weight(1f).padding(end = Tv.overscan)) {
-                topBar()
-                castBar()
-                Box(Modifier.weight(1f)) { content() }
+    val content: @Composable () -> Unit = {
+        AnimatedContent(
+            tab, label = "seccion",
+            transitionSpec = {
+                (fadeIn(tween(220, delayMillis = 40)) + slideInVertically(tween(260)) { it / 40 }) togetherWith fadeOut(tween(120))
             }
-        }
-    } else {
-        Scaffold(
-            containerColor = Bg,
-            topBar = topBar,
-            bottomBar = {
-                Column {
+        ) { t -> Box(Modifier.fillMaxSize()) { screen(t) } }
+    }
+
+    val home: @Composable () -> Unit = {
+        val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 720
+        when {
+            // TELE: las secciones van en una columna estrecha a la izquierda, solo con
+            // iconos, que se abre al llegar a ella con el mando.
+            Tv.isTv -> Box(Modifier.fillMaxSize().background(Bg)) {
+                Column(Modifier.fillMaxSize().padding(start = RAIL_CLOSED)) {
                     castBar()
-                    NavigationBar(containerColor = Surface1) {
-                        visibleTabs.forEach { t ->
-                            NavigationBarItem(
-                                selected = tab == t,
-                                onClick = { tab = t },
-                                icon = { Icon(t.icon, contentDescription = t.label) },
-                                label = { Text(t.label) },
-                                // Netflix marca la seccion activa en BLANCO y deja
-                                // el rojo para lo importante
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = Color.White,
-                                    selectedTextColor = Color.White,
-                                    unselectedIconColor = Color(0xFF808080),
-                                    unselectedTextColor = Color(0xFF808080),
-                                    indicatorColor = Color.Transparent
-                                )
+                    Box(Modifier.weight(1f).focusGroup()) { content() }
+                }
+                TvNavRail(visibleTabs, tab, onProfiles = { showProfiles = true }) { tab = it }
+            }
+            // Tableta o móvil tumbado: a lo ancho sobra sitio y a lo alto falta
+            wide -> Row(Modifier.fillMaxSize().background(Bg).safeDrawingPadding()) {
+                NavigationRail(containerColor = Bg) {
+                    Spacer(Modifier.weight(1f))
+                    visibleTabs.forEach { t ->
+                        NavigationRailItem(
+                            selected = tab == t, onClick = { tab = t },
+                            icon = { Icon(t.icon, contentDescription = t.label) }, label = { Text(t.label) },
+                            colors = NavigationRailItemDefaults.colors(
+                                selectedIconColor = Color.White, selectedTextColor = Color.White,
+                                unselectedIconColor = Color(0xFF808080), unselectedTextColor = Color(0xFF808080),
+                                indicatorColor = Color.Transparent
                             )
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                }
+                Column(Modifier.weight(1f)) { topBar(); Box(Modifier.weight(1f)) { content() }; castBar() }
+            }
+            else -> Scaffold(
+                containerColor = Bg,
+                topBar = topBar,
+                bottomBar = {
+                    Column {
+                        castBar()
+                        NavigationBar(containerColor = Surface1) {
+                            visibleTabs.forEach { t ->
+                                NavigationBarItem(
+                                    selected = tab == t,
+                                    onClick = { tab = t },
+                                    icon = { Icon(t.icon, contentDescription = t.label) },
+                                    label = { Text(t.label, maxLines = 1, softWrap = false) },
+                                    // Netflix marca la seccion activa en BLANCO y deja
+                                    // el rojo para lo importante
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = Color.White,
+                                        selectedTextColor = Color.White,
+                                        unselectedIconColor = Color(0xFF808080),
+                                        unselectedTextColor = Color(0xFF808080),
+                                        indicatorColor = Color.Transparent
+                                    )
+                                )
+                            }
                         }
                     }
                 }
-            }
-        ) { pad ->
-            Box(Modifier.padding(pad)) { content() }
+            ) { pad -> Box(Modifier.padding(pad)) { content() } }
+        }
+    }
+
+    // La ficha sube desde abajo con un fundido y al cerrarla vuelve a bajar; debajo
+    // está la pantalla de la que venías, tal y como la dejaste.
+    val layer = when {
+        showCastScreen && CastManager.connected -> 2 to null
+        detail != null -> 1 to detail
+        else -> 0 to null
+    }
+    AnimatedContent(
+        layer, label = "ficha", contentKey = { it.first to it.second?.title?.key },
+        transitionSpec = {
+            if (targetState.first > initialState.first)
+                (fadeIn(tween(240)) + slideInVertically(tween(300)) { it / 12 }) togetherWith fadeOut(tween(200))
+            else fadeIn(tween(220)) togetherWith (fadeOut(tween(180)) + slideOutVertically(tween(240)) { it / 12 })
+        }
+    ) { (kind, req) ->
+        when {
+            kind == 2 -> CastScreen(onClose = { showCastScreen = false })
+            kind == 1 && req != null -> DetailScreen(
+                req,
+                onBack = { detail = null },
+                onPlayUrl = { url, c -> play(url, c) },
+                onOpenDownloads = { tab = Tab.DOWNLOADS; detail = null }
+            )
+            else -> home()
         }
     }
 }
+
+/** Ancho de la barra de la tele cerrada: el contenido empieza ahí. */
+private val RAIL_CLOSED = 62.dp
 
 /**
  * Barra de secciones de la tele. La sección activa va marcada con el color de
@@ -501,6 +518,7 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit, onCastMagnet: (String, Int?,
  * blanco. Son dos cosas distintas a propósito: una dice DÓNDE ESTÁS y la otra
  * QUÉ VAS A PULSAR, que es justo lo que se pierde sin pantalla táctil.
  */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun TvNavRail(
     tabs: List<Tab>,
@@ -508,64 +526,60 @@ private fun TvNavRail(
     onProfiles: () -> Unit,
     onSelect: (Tab) -> Unit
 ) {
-    // El foco arranca en la sección activa: al encender ya se ve dónde estás
-    val first = rememberTvFocus()
-    LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(150)   // hay que esperar a que el nodo esté colocado
-        runCatching { first.requestFocus() }
-    }
+    var open by remember { mutableStateOf(false) }
+    val width by animateDpAsState(if (open) 220.dp else RAIL_CLOSED, tween(200), label = "barra")
+    val active = rememberTvFocus()
 
     Column(
-        Modifier.width(210.dp).fillMaxHeight().background(Surface1)
-            .padding(start = Tv.overscan, end = 10.dp, top = 18.dp, bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        Modifier.width(width).fillMaxHeight()
+            .background(
+                if (open) Brush.horizontalGradient(0f to Color(0xFF0B0B0B), 0.75f to Color(0xF20B0B0B), 1f to Color(0xCC0B0B0B))
+                else Brush.horizontalGradient(listOf(Bg, Bg))
+            )
+            .onFocusChanged { open = it.hasFocus }
+            // Al entrar desde el contenido se cae en la sección en la que estás
+            .focusProperties { enter = { active } }
+            .focusGroup()
+            .padding(horizontal = 8.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Box(Modifier.padding(bottom = 18.dp)) { Wordmark(MaterialTheme.typography.headlineSmall) }
+        Box(Modifier.height(40.dp).padding(start = 12.dp)) {
+            if (open) Wordmark(MaterialTheme.typography.titleLarge)
+            else Text("V", color = AccentDeep, style = MaterialTheme.typography.titleLarge.copy(fontFamily = WordmarkFont, fontWeight = FontWeight.Black))
+        }
+        Spacer(Modifier.weight(1f))
         tabs.forEach { t ->
             val selected = t == current
-            Row(
-                Modifier.fillMaxWidth()
-                    .tvRow(
-                        RoundedCornerShape(10.dp),
-                        focusRequester = if (selected) first else null
-                    ) { onSelect(t) }
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(t.icon, contentDescription = null, tint = if (selected) Color.White else Color(0xFF808080))
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    t.label,
-                    color = if (selected) Color.White else Color(0xFF808080),
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                    style = MaterialTheme.typography.bodyLarge
-                )
+            RailRow(t.label, open, selected, if (selected) active else null, { onSelect(t) }) {
+                Icon(t.icon, contentDescription = t.label, tint = if (selected) Color.White else Color(0xFF8A8A8A), modifier = Modifier.size(22.dp))
             }
         }
-
-        // El perfil activo, al fondo de la barra: en la tele es donde se busca y
-        // hasta ahora estaba enterrado en Ajustes → Cuenta.
+        Spacer(Modifier.weight(1f))
+        // El perfil activo, al fondo de la barra: en la tele es donde se busca
         Sync.activeProfile?.let { p ->
-            Spacer(Modifier.weight(1f))
-            Row(
-                Modifier.fillMaxWidth()
-                    .tvRow(RoundedCornerShape(10.dp)) { onProfiles() }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(p.avatar, style = MaterialTheme.typography.titleLarge)
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Perfil", color = Muted, style = MaterialTheme.typography.labelSmall)
-                    Text(
-                        p.name, color = Color.White, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
-                Icon(Icons.Filled.KeyboardArrowRight, contentDescription = "Cambiar de perfil", tint = Muted)
-            }
+            RailRow(p.name, open, false, null, onProfiles) { Text(p.avatar, style = MaterialTheme.typography.titleMedium) }
         }
+    }
+}
+
+@Composable
+private fun RailRow(
+    label: String, open: Boolean, selected: Boolean,
+    focus: androidx.compose.ui.focus.FocusRequester?, onClick: () -> Unit, icon: @Composable () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().height(44.dp).tvRow(NfShape, focusRequester = focus, onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Raya roja: dónde estás. El anillo blanco: qué vas a pulsar.
+        Box(Modifier.width(3.dp).height(20.dp).background(if (selected) Accent else Color.Transparent))
+        Box(Modifier.width(40.dp), contentAlignment = Alignment.Center) { icon() }
+        if (open) Text(
+            label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+            color = if (selected) Color.White else Color(0xFFBDBDBD),
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 8.dp)
+        )
     }
 }
 
@@ -689,495 +703,6 @@ fun CastIconButton() {
             }
         }
     )
-}
-
-/**
- * Mando de la TV: qué se está emitiendo, con play/pausa, saltos y barra de
- * progreso. Se puede volver a la app y elegir otra película sin desconectar.
- */
-@Composable
-fun CastScreen(onClose: () -> Unit) {
-    val cp = CastManager.player
-    var pos by remember { mutableStateOf(0L) }
-    var dur by remember { mutableStateOf(0L) }
-    var playing by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        var ticks = 0
-        while (true) {
-            pos = runCatching { cp?.currentPosition ?: 0L }.getOrDefault(0L)
-            dur = runCatching { cp?.duration ?: 0L }.getOrDefault(0L)
-            playing = runCatching { cp?.isPlaying == true }.getOrDefault(false)
-            // Guarda "continuar viendo" cada ~10 s mientras se emite
-            ticks++
-            val c = CastManager.playCtx
-            if (ticks % 10 == 0 && c.tmdbId > 0 && pos > 5000) {
-                WatchStore.record(
-                    tmdbId = c.tmdbId, type = c.type,
-                    season = c.season.takeIf { it > 0 }, episode = c.episode.takeIf { it > 0 },
-                    name = c.name, poster = c.poster,
-                    position = pos / 1000.0, duration = if (dur > 0) dur / 1000.0 else 0.0
-                )
-            }
-            kotlinx.coroutines.delay(1000)
-        }
-    }
-
-    fun fmt(ms: Long): String {
-        if (ms <= 0) return "0:00"
-        val s = ms / 1000
-        return if (s >= 3600) String.format("%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
-        else String.format("%d:%02d", s / 60, s % 60)
-    }
-
-    BackHandler { onClose() }
-    // Con el mando, el foco arranca en play/pausa: es lo que se busca al entrar
-    val playFocus = rememberTvFocus()
-    LaunchedEffect(Unit) {
-        if (!Tv.isTv) return@LaunchedEffect
-        kotlinx.coroutines.delay(150)
-        runCatching { playFocus.requestFocus() }
-    }
-
-    Column(
-        Modifier.fillMaxSize().background(Bg).padding(if (Tv.isTv) Tv.overscan else 20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "‹ Volver a la app", color = Accent,
-                modifier = Modifier.tvClickable(RoundedCornerShape(8.dp)) { onClose() }.padding(6.dp)
-            )
-            Spacer(Modifier.weight(1f))
-            CastIconButton()
-        }
-
-        CastManager.poster?.let { p ->
-            AsyncImage(
-                model = p, contentDescription = null, contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxWidth().height(200.dp).clip(RoundedCornerShape(12.dp))
-            )
-        }
-
-        Text(
-            CastManager.title.ifBlank { "Nada en emisión" },
-            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold
-        )
-        Text(
-            "📺 ${CastManager.deviceName ?: "TV"}" +
-                if (CastManager.playingConverted) "  ·  audio convertido a AAC" else "",
-            style = MaterialTheme.typography.labelMedium, color = OkGreen
-        )
-        if (CastManager.status.isNotBlank()) {
-            Text(CastManager.status, style = MaterialTheme.typography.bodySmall, color = Muted)
-        }
-        if (CastManager.warning.isNotBlank()) {
-            Text(CastManager.warning, style = MaterialTheme.typography.bodySmall, color = WarnAmber)
-        }
-
-        // Progreso
-        Slider(
-            value = if (dur > 0) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f,
-            onValueChange = { f -> if (dur > 0) runCatching { cp?.seekTo((f * dur.toFloat()).toLong()) } },
-            enabled = dur > 0
-        )
-        Row(Modifier.fillMaxWidth()) {
-            Text(fmt(pos), style = MaterialTheme.typography.labelSmall, color = Muted)
-            Spacer(Modifier.weight(1f))
-            Text(fmt(dur), style = MaterialTheme.typography.labelSmall, color = Muted)
-        }
-
-        // Controles
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(
-                shape = NfShape, modifier = Modifier.tvFocusRing(NfShape),
-                onClick = { cp?.let { p -> runCatching { p.seekTo((p.currentPosition - 10_000).coerceAtLeast(0)) } } }
-            ) { Text("⏪ 10s") }
-            Button(
-                shape = NfShape, modifier = Modifier.tvFocusRing(NfShape, focusRequester = playFocus),
-                onClick = { cp?.let { p -> runCatching { if (p.isPlaying) p.pause() else p.play() } } }
-            ) { Text(if (playing) "⏸ Pausa" else "▶ Reproducir") }
-            OutlinedButton(
-                shape = NfShape, modifier = Modifier.tvFocusRing(NfShape),
-                onClick = { cp?.let { p -> runCatching { p.seekTo(p.currentPosition + 10_000) } } }
-            ) { Text("10s ⏩") }
-        }
-
-        Text(
-            "Puedes volver a la app y elegir otra película: se enviará a esta misma TV.",
-            style = MaterialTheme.typography.labelSmall, color = Muted
-        )
-
-        Spacer(Modifier.weight(1f))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(
-                onClick = { CastManager.stop(); onClose() },
-                shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)
-            ) { Text("⏹ Parar") }
-            OutlinedButton(
-                onClick = { CastManager.disconnect(); onClose() },
-                shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)
-            ) { Text("Desconectar TV") }
-        }
-    }
-}
-
-@Composable
-fun PosterCard(t: Tmdb.Title, width: Int = if (Tv.isTv) 165 else 120, onClick: () -> Unit) {
-    val watched = WatchStore.isWatchedTitle(t.type, t.tmdbId)
-    Column(Modifier.width(width.dp).tvClickable(NfShape, onClick = onClick)) {
-        Box {
-            AsyncImage(
-                model = t.poster,
-                contentDescription = t.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(NfShape)
-            )
-            if (watched) Text(
-                "✓ Visto",
-                style = MaterialTheme.typography.labelSmall, color = Color.White,
-                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
-                    .clip(RoundedCornerShape(6.dp)).background(Color(0xCC34D399)).padding(horizontal = 6.dp, vertical = 2.dp)
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(t.title, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(
-            t.year + (if (t.rating > 0) "  ⭐ ${t.rating}" else ""),
-            style = MaterialTheme.typography.labelSmall, color = Muted, maxLines = 1
-        )
-    }
-}
-
-@Composable
-fun ContinueCard(p: WatchStore.Prog, onClick: () -> Unit) {
-    val pct = if (p.duration > 0) (p.position / p.duration).coerceIn(0.0, 1.0).toFloat() else 0f
-    Column(
-        Modifier.width(if (Tv.isTv) 165.dp else 120.dp)
-            .tvClickable(NfShape, onClick = onClick)
-    ) {
-        AsyncImage(
-            model = p.poster, contentDescription = p.name, contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(NfShape)
-        )
-        LinearProgressIndicator(progress = { pct }, color = Accent, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
-        Text(p.name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        val ep = if (p.season != null && p.episode != null) "T${p.season} · E${p.episode}" else ""
-        if (ep.isNotBlank()) Text(ep, style = MaterialTheme.typography.labelSmall, color = Muted)
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun DiscoverScreen(st: DescubrirState, type: String, onType: (String) -> Unit, kids: Boolean = false, onOpen: (Tmdb.Title) -> Unit) {
-    var rows by st::rows
-    var status by st::status
-    // Explorar una plataforma en modo rejilla paginada ("Ver más")
-    var browse by st::browse
-    // Recomendados según lo visto + favoritos
-    val recs = st.recs
-    // Las recomendaciones son del TIPO elegido arriba: con el filtro en Series no
-    // se recomiendan películas. Depende de `type`, así que se recalculan al
-    // cambiar de pestaña.
-    LaunchedEffect(type, WatchStore.list.size, Sync.favorites.size) {
-        if (!Tmdb.hasKey) { recs.clear(); return@LaunchedEffect }
-        val seeds = (
-            WatchStore.seeds(type) + Sync.favorites.filter { it.type == type }.map { it.tmdbId to it.type }
-            ).distinctBy { it.first }.take(6)
-        if (seeds.isEmpty()) { recs.clear(); return@LaunchedEffect }
-        Tmdb.recommendations(seeds) { list ->
-            // Red de seguridad: que no se cuele nada del otro tipo
-            onMain { recs.clear(); recs.addAll(list.filter { it.type == type }) }
-        }
-    }
-
-    LaunchedEffect(type, kids) {
-        if (!Tmdb.hasKey) { status = "" ; return@LaunchedEffect }
-        // Al volver de una ficha esta pantalla se vuelve a componer. Si los
-        // catálogos de este tipo ya están, no se piden otra vez: si no, cada
-        // "atrás" enseñaba "Cargando catálogos…" y perdías el sitio.
-        if (st.cargadoPara == (type to kids) && rows.isNotEmpty()) return@LaunchedEffect
-        status = "Cargando catálogos…"; rows = emptyList()
-        Tmdb.catalogs(type, kids) { list, err ->
-            onMain {
-                rows = list ?: emptyList()
-                status = if (list == null) (err ?: "Error") else ""
-                if (list != null) st.cargadoPara = type to kids
-            }
-        }
-    }
-
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        Sync.onSignInResult(res.data) { _, _ -> }
-    }
-
-    browse?.let { (prov, nm) ->
-        BrowseScreen(prov, nm, type, kids = kids, onOpen = onOpen, onBack = { browse = null })
-        return
-    }
-
-    val ctx = LocalContext.current
-    LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = if (Tv.isTv) 4.dp else 12.dp),
-        state = st.lista,
-        contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)
-    ) {
-        // Aviso de nueva versión (auto-actualización)
-        Update.available?.let { up ->
-            item {
-                Card(
-                    Modifier.fillMaxWidth().padding(bottom = 10.dp)
-                        .tvClickable(RoundedCornerShape(12.dp), scale = 1.02f) { Update.downloadAndInstall(ctx) },
-                    colors = CardDefaults.cardColors(containerColor = Accent.copy(alpha = 0.18f))
-                ) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text("⬆️ Nueva versión disponible (build ${up.build}) — toca para instalar", fontWeight = FontWeight.Bold)
-                        if (Update.status.isNotBlank()) Text(Update.status, style = MaterialTheme.typography.labelSmall, color = Muted)
-                    }
-                }
-            }
-        }
-        item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Descubrir", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                if (Sync.googleEnabled) {
-                    if (Sync.email == null) {
-                        OutlinedButton(
-                            onClick = { Sync.signInIntent()?.let { launcher.launch(it) } },
-                            shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)
-                        ) { Text("Entrar con Google") }
-                    } else {
-                        TextButton(onClick = { Sync.signOut() }, shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)) { Text("👤 Salir") }
-                    }
-                }
-            }
-            if (Sync.enabled && Sync.email != null) {
-                Text("Sincronizado: ${Sync.email}", style = MaterialTheme.typography.labelSmall, color = Muted)
-            }
-            // El motivo del fallo también aquí: es donde más se pulsa el botón, y
-            // antes no salía nada en ninguno de los dos sitios.
-            if (Sync.googleMsg.isNotBlank()) Text(
-                Sync.googleMsg, color = WarnAmber, style = MaterialTheme.typography.labelSmall
-            )
-            Spacer(Modifier.height(12.dp))
-            SingleChoiceSegmentedButtonRow {
-                SegmentedButton(
-                    selected = type == "movie", onClick = { onType("movie") },
-                    shape = SegmentedButtonDefaults.itemShape(0, 2),
-                    modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp))
-                ) { Text("Películas") }
-                SegmentedButton(
-                    selected = type == "series", onClick = { onType("series") },
-                    shape = SegmentedButtonDefaults.itemShape(1, 2),
-                    modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp))
-                ) { Text("Series") }
-            }
-            // Explorar por género (oculto en modo infantil: solo catálogos familiares)
-            if (Tmdb.hasKey && !kids) {
-                Spacer(Modifier.height(10.dp))
-                Text("Géneros", style = MaterialTheme.typography.labelMedium, color = Muted)
-                Spacer(Modifier.height(6.dp))
-                val genres = if (type == "movie") listOf(
-                    28 to "Acción", 35 to "Comedia", 18 to "Drama", 27 to "Terror",
-                    878 to "Ciencia ficción", 16 to "Animación", 53 to "Thriller",
-                    10749 to "Romance", 12 to "Aventura", 80 to "Crimen", 99 to "Documental", 14 to "Fantasía"
-                ) else listOf(
-                    10759 to "Acción y aventura", 35 to "Comedia", 18 to "Drama", 16 to "Animación",
-                    80 to "Crimen", 9648 to "Misterio", 10765 to "Ciencia ficción y fantasía",
-                    99 to "Documental", 10751 to "Familia"
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(genres.size) { i ->
-                        val (gid, gname) = genres[i]
-                        AssistChip(
-                            onClick = { browse = "genre:$gid" to gname }, label = { Text(gname) },
-                            modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp))
-                        )
-                    }
-                }
-            }
-            if (!Tmdb.hasKey) {
-                Spacer(Modifier.height(12.dp))
-                Text("Catálogos no disponibles en esta compilación.", color = Muted, style = MaterialTheme.typography.bodySmall)
-            }
-            if (status.isNotBlank()) { Spacer(Modifier.height(12.dp)); Text(status, color = Muted, style = MaterialTheme.typography.bodySmall) }
-            Spacer(Modifier.height(8.dp))
-        }
-        // Continuar viendo (series/películas a medias)
-        val cont = WatchStore.continueWatching(type)
-        if (cont.isNotEmpty()) item {
-            Column(Modifier.padding(vertical = 8.dp)) {
-                Text("Continuar viendo", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(8.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(cont.size) { i ->
-                        val p = cont[i]
-                        ContinueCard(p) { onOpen(Tmdb.Title(p.tmdbId, p.name, p.name, "", p.poster, 0.0, p.type)) }
-                    }
-                }
-            }
-        }
-        // Mi lista (favoritos sincronizados con la cuenta), del tipo elegido
-        val favs = Sync.favorites.filter { it.type == type }
-        if (favs.isNotEmpty()) item {
-            Column(Modifier.padding(vertical = 8.dp)) {
-                Text("Mi lista", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(8.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(favs.size) { i ->
-                        val f = favs[i]
-                        val t = Tmdb.Title(f.tmdbId, f.title, f.title, f.year, f.poster, f.rating, f.type)
-                        PosterCard(t) { onOpen(t) }
-                    }
-                }
-            }
-        }
-        // Recomendado para ti (oculto en modo infantil)
-        if (recs.isNotEmpty() && !kids) item {
-            Column(Modifier.padding(vertical = 8.dp)) {
-                Text("Recomendado para ti", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(8.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(recs.size) { i -> PosterCard(recs[i]) { onOpen(recs[i]) } }
-                }
-            }
-        }
-        items(rows.size) { idx ->
-            val row = rows[idx]
-            Column(Modifier.padding(vertical = 8.dp)) {
-                Text(row.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(8.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(row.items.size) { i -> PosterCard(row.items[i]) { onOpen(row.items[i]) } }
-                    val prov = Tmdb.PLATFORMS.firstOrNull { it.name == row.name }?.providers
-                    if (prov != null) item {
-                        Box(
-                            Modifier.width(if (Tv.isTv) 165.dp else 120.dp).aspectRatio(2f / 3f)
-                                .clip(RoundedCornerShape(10.dp)).background(Surface1)
-                                .tvClickable(RoundedCornerShape(10.dp)) { browse = prov to row.name },
-                            contentAlignment = Alignment.Center
-                        ) { Text("Ver más ›", color = Accent, fontWeight = FontWeight.Bold) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun BrowseScreen(provider: String, name: String, type: String, kids: Boolean = false, onOpen: (Tmdb.Title) -> Unit, onBack: () -> Unit) {
-    val items = remember { mutableStateListOf<Tmdb.Title>() }
-    var page by remember { mutableStateOf(0) }
-    var loading by remember { mutableStateOf(false) }
-    var end by remember { mutableStateOf(false) }
-
-    fun loadNext() {
-        if (loading || end) return
-        loading = true
-        val next = page + 1
-        // provider puede ser una plataforma ("8") o un género ("genre:28")
-        val genreId = provider.substringAfter("genre:", "").toIntOrNull()
-        val prov = if (genreId == null) provider else null
-        Tmdb.discover(type, prov, genreId, next, kids) { list, _ ->
-            onMain {
-                loading = false
-                if (list.isNullOrEmpty()) end = true else { page = next; items.addAll(list) }
-            }
-        }
-    }
-    LaunchedEffect(provider, type) { items.clear(); page = 0; end = false; loadNext() }
-    BackHandler { onBack() }
-
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack, modifier = Modifier.tvFocusRing()) { Text("← Volver") }
-            Text(name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        }
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(if (Tv.isTv) 150.dp else 110.dp),
-            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(bottom = 24.dp)
-        ) {
-            items.forEach { t -> item { PosterCard(t, width = if (Tv.isTv) 150 else 110) { onOpen(t) } } }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                    if (!end) Button(onClick = { loadNext() }, enabled = !loading, modifier = Modifier.tvFocusRing()) {
-                        Text(if (loading) "Cargando…" else "Ver más")
-                    } else Text("No hay más resultados", color = Muted, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun SearchScreen(st: BuscarState, onOpen: (Tmdb.Title) -> Unit) {
-    var query by st::query
-    var type by st::type
-    var results by st::results
-    var status by st::status
-
-    fun go() {
-        if (query.isBlank() || !Tmdb.hasKey) return
-        status = "Buscando…"; results = emptyList()
-        Tmdb.searchText(query.trim(), type) { list, err ->
-            onMain { results = list ?: emptyList(); status = if (list == null) (err ?: "Error") else "${results.size} resultados" }
-        }
-    }
-
-    LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 12.dp),
-        state = st.lista,
-        contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)
-    ) {
-        item {
-            Text("Buscar", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-                value = query, onValueChange = { query = it },
-                label = { Text("Película o serie…") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                SingleChoiceSegmentedButtonRow {
-                    SegmentedButton(
-                        selected = type == "movie", onClick = { type = "movie" },
-                        shape = SegmentedButtonDefaults.itemShape(0, 2),
-                        modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp))
-                    ) { Text("Películas") }
-                    SegmentedButton(
-                        selected = type == "series", onClick = { type = "series" },
-                        shape = SegmentedButtonDefaults.itemShape(1, 2),
-                        modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp))
-                    ) { Text("Series") }
-                }
-                Button(onClick = { go() }, shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)) { Text("Buscar") }
-            }
-            if (status.isNotBlank()) { Spacer(Modifier.height(10.dp)); Text(status, color = Muted, style = MaterialTheme.typography.bodySmall) }
-            Spacer(Modifier.height(10.dp))
-        }
-        items(results.size) { i ->
-            Row(
-                Modifier.fillMaxWidth()
-                    .tvRow(RoundedCornerShape(10.dp)) { onOpen(results[i]) }
-                    .padding(vertical = 6.dp, horizontal = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                AsyncImage(model = results[i].poster, contentDescription = null, contentScale = ContentScale.Crop,
-                    modifier = Modifier.width(if (Tv.isTv) 90.dp else 70.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp)))
-                Column(Modifier.weight(1f).align(Alignment.CenterVertically)) {
-                    Text(results[i].title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(results[i].year + (if (results[i].rating > 0) "  ⭐ ${results[i].rating}" else ""),
-                        style = MaterialTheme.typography.labelSmall, color = Muted)
-                }
-            }
-        }
-    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)   // FlowRow (chips de reproductor)
@@ -2000,12 +1525,20 @@ fun LiveScreen(kids: Boolean, onPlay: (Iptv.Channel) -> Unit) {
 }
 
 @Composable
-fun DownloadsScreen(onPlayUrl: (String) -> Unit) {
+fun DownloadsScreen(onPlay: (String, PlayCtx) -> Unit) {
     val ctx = LocalContext.current
     val all = Downloads.list
     // Separa la ACTIVIDAD (en curso) de lo que ya está LISTO PARA VER
     val ready = all.filter { it.done }
     val active = all.filter { !it.done }
+    // Con su título y su capítulo: verlo descargado también cuenta como visto
+    fun playJob(d: Downloads.Job) {
+        val url = Downloads.uriFor(ctx, d) ?: return
+        val c = d.ctx
+        val s = c.season.takeIf { it > 0 }
+        val e = c.episode.takeIf { it > 0 }
+        onPlay(url, if (c.tmdbId > 0) c.copy(resumeMs = WatchStore.resumeMs(c.tmdbId, c.type, s, e)) else PlayCtx(name = d.name))
+    }
 
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = if (Tv.isTv) 4.dp else 12.dp),
@@ -2049,7 +1582,7 @@ fun DownloadsScreen(onPlayUrl: (String) -> Unit) {
         }
 
         // --- Añadir un magnet/enlace a mano + estado de la cuenta de RD ---
-        item { Spacer(Modifier.height(10.dp)); RdCloudSection(onPlayUrl = onPlayUrl) }
+        item { Spacer(Modifier.height(10.dp)); RdCloudSection(onPlayUrl = { onPlay(it, PlayCtx()) }) }
 
         // --- Descargando / pausadas (lo que requiere atención va primero) ---
         if (active.isNotEmpty()) {
@@ -2063,7 +1596,7 @@ fun DownloadsScreen(onPlayUrl: (String) -> Unit) {
                 val d = active[i]
                 DownloadCard(
                     d = d,
-                    onPlay = { Downloads.uriFor(ctx, d)?.let(onPlayUrl) },
+                    onPlay = { playJob(d) },
                     onPause = { Downloads.pause(ctx, d.id) },
                     onResume = { Downloads.resume(ctx, d.id) },
                     onRemove = { Downloads.remove(ctx, d.id) }
@@ -2084,7 +1617,7 @@ fun DownloadsScreen(onPlayUrl: (String) -> Unit) {
                 val d = ready[i]
                 DownloadCard(
                     d = d,
-                    onPlay = { Downloads.uriFor(ctx, d)?.let(onPlayUrl) },
+                    onPlay = { playJob(d) },
                     onPause = {}, onResume = {},
                     onRemove = { Downloads.remove(ctx, d.id) }
                 )
@@ -2257,7 +1790,7 @@ private fun RdCloudSection(onPlayUrl: (String) -> Unit) {
     var listErr by remember { mutableStateOf("") }
     var expanded by rememberSaveable { mutableStateOf(false) }
     // Elegir archivo dentro de un pack: (archivos, ¿descargar o ver?)
-    var picker by remember { mutableStateOf<Pair<List<RealDebrid.RdFile>, Boolean>?>(null) }
+    var picker by remember { mutableStateOf<Triple<RealDebrid.Torrent, List<RdResolver.Item>, Boolean>?>(null) }
 
     fun refresh() {
         // Refrescar mira TAMBIÉN la carpeta: si otra app (una de torrents, por
@@ -2269,19 +1802,22 @@ private fun RdCloudSection(onPlayUrl: (String) -> Unit) {
         }
     }
 
-    /** Del enlace de RD a la URL directa, y a ver o a descargar. */
-    fun useLink(link: String, download: Boolean) {
-        busy = true; msg = "Preparando el enlace…"
-        RealDebrid.unrestrict(link) { url, name, err ->
+    /** Del archivo elegido a la URL directa, y a ver o a descargar. */
+    fun useFile(t: RealDebrid.Torrent, f: RdResolver.Item, download: Boolean) {
+        busy = true; msg = "Preparando el vídeo…"
+        val magnet = if (t.hash.isNotBlank()) Search.buildMagnet(t.hash, t.name) else ""
+        RealDebrid.open(magnet, f) { out ->
             onMain {
                 busy = false
-                when {
-                    url == null -> msg = err ?: "No se pudo preparar el enlace."
-                    download -> {
-                        RdDownloads.enqueue(ctx, url, name ?: "video")
-                        msg = "⬇ Descarga encolada: ${name ?: ""}"
-                    }
-                    else -> { msg = ""; onPlayUrl(url) }
+                when (out) {
+                    is RdResolver.Out.Play ->
+                        if (download) {
+                            RdDownloads.enqueue(ctx, out.url, out.name, magnet, fileIdx = f.fileId - 1)
+                            msg = "Descarga en marcha: ${out.name}"
+                        } else { msg = ""; onPlayUrl(out.url) }
+                    is RdResolver.Out.Wait -> msg = "Real-Debrid lo está sacando del pack: ${out.percent}%. Prueba en un momento."
+                    is RdResolver.Out.Fail -> msg = out.message
+                    is RdResolver.Out.Pick -> msg = "No se ha podido abrir ese archivo."
                 }
             }
         }
@@ -2295,8 +1831,8 @@ private fun RdCloudSection(onPlayUrl: (String) -> Unit) {
                 busy = false
                 when {
                     files == null -> msg = err ?: "No se pudo leer el torrent."
-                    files.size == 1 -> useLink(files[0].link, download)
-                    else -> { msg = ""; picker = files to download }
+                    files.size == 1 -> useFile(t, files[0], download)
+                    else -> { msg = ""; picker = Triple(t, files, download) }
                 }
             }
         }
@@ -2463,7 +1999,7 @@ private fun RdCloudSection(onPlayUrl: (String) -> Unit) {
     }
 
     // --- Elegir archivo cuando el torrent trae varios (packs de temporada) ---
-    picker?.let { (files, download) ->
+    picker?.let { (t, files, download) ->
         AlertDialog(
             onDismissRequest = { picker = null },
             title = { Text(if (download) "¿Cuál descargo?" else "¿Cuál pongo?") },
@@ -2474,7 +2010,7 @@ private fun RdCloudSection(onPlayUrl: (String) -> Unit) {
                             f.name + if (f.bytes > 0) "   ·   ${Search.humanSize(f.bytes)}" else "",
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.fillMaxWidth()
-                                .tvRow(RoundedCornerShape(8.dp)) { picker = null; useLink(f.link, download) }
+                                .tvRow(RoundedCornerShape(8.dp)) { picker = null; useFile(t, f, download) }
                                 .padding(vertical = 8.dp, horizontal = 6.dp)
                         )
                     }
@@ -2525,1061 +2061,5 @@ private fun RdCloudRow(
             }
         }
         HorizontalDivider(color = Color(0x22FFFFFF))
-    }
-}
-
-// Lista de enlaces (fuentes) reutilizable: se muestra bajo un episodio, bajo
-// el botón de temporada completa, o (en películas) bajo "Buscar fuentes".
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun SourcesSection(
-    sources: List<Search.Result>,
-    loading: Boolean,
-    label: String,
-    title: Tmdb.Title,
-    ctx: android.content.Context,
-    /** Contexto de reproducción para una (temporada, episodio); null = el de la ficha. */
-    buildCtx: (Int?, Int?) -> PlayCtx,
-    onPlayUrl: (String, PlayCtx) -> Unit,
-    onCastMagnet: (String, Int?, PlayCtx) -> Unit,
-    onOpenDownloads: () -> Unit
-) {
-    var linksExpanded by remember { mutableStateOf(true) }
-    // Motor elegido (Todos / Torrentio / Peerflix), recordado entre titulos.
-    // El ÚNICO filtro es el motor: filtrar por calidad escondía enlaces (los
-    // que no llevan la etiqueta en el nombre, muchos mkv, quedaban fuera).
-    val engineFilter = Prefs.engine
-    // Filtro de calidad, local a esta pantalla. Las que no se identifican van al
-    // chip "Otras": así se pueden ver siempre (antes desaparecían sin más).
-    var qualityFilter by remember { mutableStateOf("all") }
-    /**
-     * Filtro de IDIOMA, que antes no existía: el orden de idiomas de Ajustes solo
-     * ORDENABA, así que con «español» configurado seguían saliendo los ingleses
-     * detrás y la lista parecía ignorar el ajuste.
-     *
-     * Arranca en «mis idiomas» (los de Ajustes) porque es lo que espera quien los
-     * ha configurado. Los de idioma **desconocido no se esconden nunca**: la
-     * detección se hace por el nombre del torrent y falla a menudo, así que
-     * ocultarlos se llevaría por delante enlaces buenos — es el mismo error que ya
-     * se cometió una vez con el filtro de calidad.
-     */
-    var langFilter by remember { mutableStateOf("mine") }
-    /**
-     * Filtro por motor. Lo que sale de **tu propia cuenta de Real-Debrid** se cuela
-     * siempre, en cualquier motor elegido, y por eso no tiene chip propio: no es
-     * una FUENTE distinta, es el mismo torrent que ya está en tu cuenta. Tener un
-     * apartado «Mi Real-Debrid» sugería que había que ir a buscarlo allí, cuando lo
-     * natural es que aparezca donde estés mirando.
-     *
-     * Sigue existiendo el motor por debajo porque es lo que hace visibles los
-     * torrents que **ningún addon indexa** (los añadidos a mano): sin él, un pack
-     * en castellano metido en la cuenta no volvería a aparecer en la ficha.
-     */
-    val byEngine = sources.filter {
-        it.fromEngine(engineFilter) || it.engine == Search.ENGINE_RD
-    }
-    val byLang = when (langFilter) {
-        "all" -> byEngine
-        "mine" -> byEngine.filter { it.lang == null || it.lang in Prefs.languageOrder }
-        else -> byEngine.filter { it.lang == langFilter }
-    }
-    val filtered = when (qualityFilter) {
-        "all" -> byLang
-        Search.QUALITY_OTHER -> byLang.filter { it.quality == Search.QUALITY_OTHER }
-        else -> byLang.filter { it.quality == qualityFilter }
-    }
-    // Los que ya están en la cuenta de RD suben al principio. sortedByDescending
-    // es estable, así que dentro de cada grupo se mantiene el orden por motor,
-    // idioma y semillas.
-    // Los packs van al final (son el plan B) y los que ya estan en RD, arriba.
-    val shown = filtered
-        .sortedBy { if (it.pack) 1 else 0 }
-        .sortedByDescending { it.infoHash in RealDebrid.cachedHashes }
-
-    // Qué enlaces están YA en la cuenta de Real-Debrid: esos se reproducen al
-    // instante, así que van arriba. Solo se puede saber de la propia cuenta: RD
-    // desactivó instantAvailability, que era lo que decía si algo estaba en su
-    // caché global.
-    LaunchedEffect(RealDebrid.token) { RealDebrid.refreshCached() }
-    val cached = RealDebrid.cachedHashes
-    val instant = shown.count { it.infoHash in cached }
-
-    /** Contexto del episodio que está abierto en la ficha. */
-    fun ctxNow(): PlayCtx = buildCtx(null, null)
-
-    /**
-     * Contexto de un enlace. Un capítulo sacado de un pack se apunta en SU
-     * episodio, no en el que esté abierto: el nombre del fichero lo dice.
-     */
-    fun ctxOf(r: Search.Result): PlayCtx {
-        val ep = if (r.fileLink != null) Search.episodeOf(r.name) else null
-        return (if (ep != null) buildCtx(ep.first, ep.second) else buildCtx(null, null)).withSource(r)
-    }
-
-    // Estado de la ventana flotante "Cargando…" / "Preparando la descarga"
-    var prep by remember { mutableStateOf<Prep?>(null) }
-    // Capítulos de un pack, cuando hay que elegir uno
-    var packList by remember { mutableStateOf<List<RealDebrid.RdFile>?>(null) }
-
-    /**
-     * Pide el enlace a Real-Debrid mostrando un diálogo con el progreso. Si RD
-     * aún está bajando el torrent a sus servidores, reintenta solo (antes había
-     * que volver a pulsar el botón, y parecía que no respondía).
-     */
-    fun prepare(r: Search.Result, download: Boolean, attempt: Int = 0) {
-        if (attempt == 0) {
-            prep = Prep(
-                download,
-                if (download) "Pidiendo el enlace a Real-Debrid…" else "Preparando el vídeo…",
-                magnet = r.magnet
-            )
-        }
-        // Un capítulo sacado de un pack YA sabe cuál es su archivo. Pasar por el
-        // magnet aquí no solo sobra: devolvería el PRIMER vídeo del pack, o sea
-        // siempre el mismo capítulo.
-        val link = r.fileLink
-        if (link != null) {
-            RealDebrid.unrestrict(link) { url, fname, err ->
-                onMain {
-                    if (prep == null) return@onMain           // cancelado por el usuario
-                    if (url == null) {
-                        prep = prep?.copy(error = err ?: "No se pudo preparar el capítulo.")
-                        return@onMain
-                    }
-                    prep = null
-                    if (download) {
-                        RdDownloads.enqueue(ctx, url, fname ?: r.name, magnet = r.magnet)
-                        onOpenDownloads()
-                    } else onPlayUrl(url, ctxOf(r))
-                }
-            }
-            return
-        }
-        RealDebrid.streamMagnet(r.magnet, r.fileIdx) { url, fname, err, progress ->
-            onMain {
-                val cur = prep ?: return@onMain     // cancelado por el usuario
-                when {
-                    url != null -> {
-                        prep = null
-                        if (download) {
-                            RdDownloads.enqueue(ctx, url, fname ?: title.title, magnet = r.magnet)
-                            onOpenDownloads()
-                        } else onPlayUrl(url, ctxOf(r))
-                    }
-                    progress != null && attempt < 25 -> {
-                        // Explicar QUÉ está pasando: no es que el archivo no exista,
-                        // es que RD no lo tenía cacheado y lo está bajando él. Y eso
-                        // depende de las semillas del torrent.
-                        prep = cur.copy(
-                            atRd = true,
-                            msg = "Real-Debrid no lo tenía en caché y lo está bajando a sus " +
-                                "servidores: ${progress}%. Cuando acabe, se verá al instante." +
-                                if (r.seeders == 0)
-                                    "\n\n⚠️ Este enlace no declara semillas. Si nadie lo comparte, " +
-                                        "puede no avanzar: mejor prueba otro con semillas."
-                                else ""
-                        )
-                        onMainDelayed(4000) { prepare(r, download, attempt + 1) }
-                    }
-                    progress != null -> prep = cur.copy(
-                        error = "Real-Debrid sigue bajándolo a sus servidores (${progress}%). " +
-                            "No se pierde: sigue en tu cuenta y el progreso se ve en Descargas."
-                    )
-                    else -> prep = cur.copy(error = err ?: "Error de Real-Debrid")
-                }
-            }
-        }
-    }
-
-    /**
-     * Reproduce (o emite) el capítulo elegido dentro de un pack.
-     *
-     * El contexto sale del NOMBRE DEL FICHERO, no del episodio abierto en la
-     * ficha: eligiendo el 3x05 en un pack abierto desde el 3x03, el progreso y la
-     * marca de visto iban a parar al 3x03.
-     */
-    fun playPackFile(f: RealDebrid.RdFile) {
-        packList = null
-        val nombre = f.name.substringAfterLast('/')
-        prep = Prep(false, "Preparando ${nombre.take(40)}…")
-        val ep = Search.episodeOf(nombre)
-        val pctx = if (ep != null) buildCtx(ep.first, ep.second) else buildCtx(null, null)
-        RealDebrid.unrestrict(f.link) { url, _, err ->
-            onMain {
-                if (url == null) prep = prep?.copy(error = err ?: "No se pudo preparar el capítulo.")
-                else {
-                    prep = null
-                    if (CastManager.connected && !Prefs.castWithVlc) CastManager.castUrl(url, pctx)
-                    else onPlayUrl(url, pctx)
-                }
-            }
-        }
-    }
-
-    /**
-     * Abre un pack de temporada: lo mete en Real-Debrid y saca la lista de
-     * capítulos. La primera vez RD tiene que bajarlo a sus servidores, y eso puede
-     * tardar; a partir de ahí todos los capítulos van al instante.
-     */
-    fun openPack(r: Search.Result, attempt: Int = 0) {
-        if (attempt == 0) prep = Prep(false, "Abriendo el pack en Real-Debrid…", magnet = r.magnet)
-        RealDebrid.packFiles(r.magnet) { files, err, progress ->
-            onMain {
-                val cur = prep ?: return@onMain      // cancelado por el usuario
-                when {
-                    files != null -> { prep = null; packList = files }
-                    progress != null && attempt < 25 -> {
-                        prep = cur.copy(
-                            atRd = true,
-                            msg = "Real-Debrid está bajando el pack a sus servidores: ${progress}%.\n" +
-                                "Esto solo pasa la primera vez; luego los capítulos salen al instante."
-                        )
-                        onMainDelayed(4000) { openPack(r, attempt + 1) }
-                    }
-                    progress != null -> prep = cur.copy(
-                        error = "Real-Debrid sigue con el pack (${progress}%). No se pierde: " +
-                            "sigue en tu cuenta y puedes ver el progreso en Descargas."
-                    )
-                    else -> prep = cur.copy(error = err ?: "No se pudo abrir el pack.")
-                }
-            }
-        }
-    }
-
-    Column(Modifier.padding(top = 4.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        // Un chip por motor, como las pestañas de addons de Stremio
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            // El addon extra solo sale si está configurado; los fijos, siempre.
-            // Se muestran incluso con (0): antes se escondía el motor sin
-            // resultados y eso hacía imposible distinguir "este addon no ha traído
-            // nada" de "este motor no existe en la app".
-            //
-            // Lo de tu Real-Debrid NO lleva chip: no es una fuente aparte, así que
-            // aparece en todos (ver el filtro de arriba) marcado con "✅ en tu
-            // Real-Debrid" y colocado al principio de la lista.
-            val engines = listOfNotNull(
-                Search.ENGINE_EXTRA.takeIf { ExtraAddon.configured },
-                Search.ENGINE_PEERFLIX, Search.ENGINE_TORRENTIO
-            )
-            (listOf(Search.ENGINE_ALL) + engines).forEach { key ->
-                // El numero tiene que ser EXACTAMENTE lo que se ve al pulsar el
-                // chip, asi que cuenta igual que filtra: incluyendo lo que ya esta
-                // en tu Real-Debrid, que aparece en todos los motores.
-                val n = if (key == Search.ENGINE_ALL) sources.size
-                else sources.count { it.fromEngine(key) || it.engine == Search.ENGINE_RD }
-                FilterChip(
-                    selected = engineFilter == key,
-                    onClick = { Prefs.selectEngine(key) },
-                    label = {
-                        Text(
-                            Search.engineName(key) + if (sources.isEmpty()) "" else " ($n)"
-                        )
-                    },
-                    modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp))
-                )
-            }
-        }
-        // Chips de IDIOMA. "Mis idiomas" son los de Ajustes; siempre entran además
-        // los de idioma desconocido, porque la detección por el nombre falla mucho.
-        if (byEngine.isNotEmpty()) {
-            val idiomas = byEngine.mapNotNull { it.lang }.distinct()
-            val sinIdioma = byEngine.count { it.lang == null }
-            if (idiomas.size > 1 || (idiomas.isNotEmpty() && sinIdioma > 0)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = langFilter == "mine",
-                        onClick = { langFilter = "mine" },
-                        modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)),
-                        label = {
-                            Text("Mis idiomas (${byEngine.count { it.lang == null || it.lang in Prefs.languageOrder }})")
-                        }
-                    )
-                    idiomas.forEach { code ->
-                        FilterChip(
-                            selected = langFilter == code,
-                            onClick = { langFilter = code },
-                            modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)),
-                            label = {
-                                Text("${Lang.flag(code)} ${byEngine.count { it.lang == code }}")
-                            }
-                        )
-                    }
-                    FilterChip(
-                        selected = langFilter == "all",
-                        onClick = { langFilter = "all" },
-                        modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)),
-                        label = { Text("Todos (${byEngine.size})") }
-                    )
-                }
-            }
-        }
-        // Chips de calidad (solo las presentes en los enlaces de este motor)
-        if (byEngine.isNotEmpty()) {
-            val present = Search.QUALITIES.filter { q -> byEngine.any { it.quality == q } } +
-                (if (byEngine.any { it.quality == Search.QUALITY_OTHER }) listOf(Search.QUALITY_OTHER) else emptyList())
-            if (present.size > 1) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = qualityFilter == "all",
-                        onClick = { qualityFilter = "all" },
-                        modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)),
-                        label = { Text("Todas") }
-                    )
-                    present.forEach { q ->
-                        FilterChip(
-                            selected = qualityFilter == q,
-                            onClick = { qualityFilter = q },
-                            label = {
-                                Text(
-                                    (if (q == Search.QUALITY_OTHER) "Otras" else q) +
-                                        " (${byEngine.count { it.quality == q }})"
-                                )
-                            }
-                        )
-                    }
-                }
-            }
-        }
-        if (loading) Text("Buscando fuentes…", color = Muted, style = MaterialTheme.typography.bodySmall)
-        if (sources.isNotEmpty() && shown.isEmpty()) Text(
-            when {
-                byEngine.isEmpty() -> "Sin enlaces de este motor para este título; prueba \"Todos\"."
-                byLang.isEmpty() -> "Ningún enlace en tus idiomas; toca \"Todos\" para verlos igual."
-                else -> "Ningún enlace con esa calidad; prueba \"Todas\"."
-            },
-            color = WarnAmber, style = MaterialTheme.typography.bodySmall
-        )
-        if (sources.isNotEmpty()) {
-            Row(
-                Modifier.fillMaxWidth()
-                    .tvClickable(RoundedCornerShape(8.dp), scale = 1f) { linksExpanded = !linksExpanded }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "Enlaces (${shown.size})" +
-                        (if (instant > 0) " · ⚡$instant al instante" else "") +
-                        (if (label.isNotBlank()) " · $label" else ""),
-                    style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)
-                )
-                Icon(if (linksExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                    contentDescription = if (linksExpanded) "Plegar" else "Desplegar")
-            }
-        }
-        if (linksExpanded) shown.forEach { r ->
-            Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Surface1)) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (r.pack) Text(
-                        "📦 Pack de temporada · al abrirlo eliges el capítulo",
-                        color = WarnAmber, style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold
-                    ) else if (r.fileIdx != null) Text(
-                        "📦 Este capítulo, dentro de un pack · se reproduce directo",
-                        color = Muted, style = MaterialTheme.typography.labelSmall
-                    )
-                    // Ya está en la cuenta: no hay que esperar a que RD lo baje
-                    if (r.infoHash in cached) Text(
-                        "⚡ Ya en tu Real-Debrid · se reproduce al instante",
-                        color = OkGreen, style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(r.name, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        buildList {
-                            if (r.engineLabel.isNotBlank()) add("⚙ ${r.engineLabel}")
-                            add("${Lang.flag(r.lang)} ${Lang.label(r.lang)}")
-                            if (r.quality != Search.QUALITY_OTHER) add(r.quality)
-                            // "0 seeders" no significa que esté muerto: significa que
-                            // el addon no manda el dato. Mostrarlo hacía parecer
-                            // inservibles todos los enlaces de Peerflix.
-                            if (r.seeders > 0) add("▲ ${r.seeders} seeders")
-                            // El tamaño no siempre lo da el addon: si no, no se pone
-                            if (r.sizeBytes > 0) add("💾 ${Search.humanSize(r.sizeBytes)}")
-                        }.joinToString("  ·  "),
-                        style = MaterialTheme.typography.labelSmall, color = Muted
-                    )
-                    // Lo demás que diga el addon (fuente, grupo, códec…): es lo único
-                    // que distingue dos enlaces cuando no manda el nombre del fichero.
-                    if (r.info.isNotBlank()) Text(
-                        r.info, style = MaterialTheme.typography.labelSmall,
-                        color = Muted, maxLines = 2, overflow = TextOverflow.Ellipsis
-                    )
-                    if (RealDebrid.configured) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    // Un pack no se puede reproducir "a secas": hay
-                                    // que elegir capitulo, o saldria siempre el 1.
-                                    if (r.pack) openPack(r)
-                                    else if (CastManager.connected && !Prefs.castWithVlc) {
-                                        // Con TV conectada va directo a la TV; el
-                                        // CastManager muestra el progreso y elige la
-                                        // versión con audio compatible.
-                                        onCastMagnet(r.magnet, r.fileIdx, ctxOf(r))
-                                    } else {
-                                        // Con "emitir con VLC" hace falta el enlace
-                                        // resuelto, así que pasa por Real-Debrid igual
-                                        // que al ver en el móvil.
-                                        prepare(r, download = false)
-                                    }
-                                },
-                                shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)
-                            ) {
-                                Text(
-                                    when {
-                                        r.pack -> "📦 Elegir capítulo"
-                                        CastManager.connected && Prefs.castWithVlc -> "📺 Ver en la TV (VLC)"
-                                        CastManager.connected -> "📺 Ver en la TV"
-                                        else -> "▶ Ver"
-                                    }
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = { prepare(r, download = true) },
-                                shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)
-                            ) { Text("⬇ Descargar") }
-                        }
-                    } else {
-                        Text(
-                            "Conecta Real-Debrid en Ajustes para ver o descargar.",
-                            color = WarnAmber, style = MaterialTheme.typography.labelSmall
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    // --- Elegir capítulo dentro de un pack de temporada ---
-    packList?.let { files ->
-        AlertDialog(
-            onDismissRequest = { packList = null },
-            title = { Text("Elige el capítulo") },
-            text = {
-                Column(
-                    Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        "${files.size} capítulos en el pack. Ya están todos en tu Real-Debrid: " +
-                            "cualquiera se ve al instante.",
-                        color = Muted, style = MaterialTheme.typography.labelSmall
-                    )
-                    files.forEach { f ->
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .tvRow(NfShape) { playPackFile(f) }
-                                .padding(horizontal = 8.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                f.name.substringAfterLast('/'),
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (f.bytes > 0) Text(
-                                Search.humanSize(f.bytes), color = Muted,
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { packList = null }, modifier = Modifier.tvFocusRing()) { Text("Cerrar") }
-            }
-        )
-    }
-
-    // --- Ventana flotante mientras Real-Debrid prepara el enlace ---
-    val p = prep
-    if (p != null) {
-        AlertDialog(
-            onDismissRequest = { prep = null },
-            title = { Text(if (p.download) "Preparando la descarga" else "Cargando…") },
-            text = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (p.error == null) {
-                        CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
-                        Spacer(Modifier.width(14.dp))
-                    }
-                    Text(
-                        p.error ?: p.msg,
-                        color = if (p.error != null) WarnAmber else MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { prep = null }) {
-                    Text(if (p.error != null) "Cerrar" else "Cancelar")
-                }
-            },
-            // Si RD no pudo con el enlace (no lo tiene cacheado, o el archivo se
-            // borró), se puede meter el magnet en la cuenta y esperar a que lo baje.
-            // Y si lo ha RECHAZADO por copyright, ahí no hay nada que esperar: eso
-            // solo lo saca un cliente BitTorrent, así que se ofrece pasárselo a uno.
-            dismissButton = {
-                val rechazado = p.error?.contains("bloqueados por copyright") == true
-                when {
-                    rechazado && p.magnet.isNotBlank() -> TextButton(onClick = {
-                        val err = TorrentApp.open(ctx, p.magnet)
-                        prep = if (err == null) null else p.copy(error = err)
-                    }, modifier = Modifier.tvFocusRing()) { Text("Abrir en app de torrents") }
-                    p.error != null && p.magnet.isNotBlank() -> TextButton(onClick = {
-                        MagnetInbox.offer(p.magnet)
-                        prep = null
-                        onOpenDownloads()
-                    }, modifier = Modifier.tvFocusRing()) { Text("Añadirlo a Real-Debrid") }
-                    // Mientras RD lo baja no hay que quedarse mirando: sigue solo
-                    p.atRd -> TextButton(onClick = {
-                        prep = null
-                        onOpenDownloads()
-                    }, modifier = Modifier.tvFocusRing()) { Text("Ver progreso") }
-                }
-            }
-        )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun DetailScreen(
-    title: Tmdb.Title,
-    onBack: () -> Unit,
-    onPlayUrl: (String, PlayCtx) -> Unit,
-    onCastMagnet: (String, Int?, PlayCtx) -> Unit,
-    onOpenDownloads: () -> Unit
-) {
-    val ctx = LocalContext.current
-    var detail by remember { mutableStateOf<Tmdb.Detail?>(null) }
-    var sources by remember { mutableStateOf<List<Search.Result>>(emptyList()) }
-    var status by remember { mutableStateOf("Cargando…") }
-    // ¿Lo de `status` es un problema y no un "Cargando…"? Los fallos de red se
-    // pintan en ámbar: en gris se confundían con la sinopsis y pasaban inadvertidos.
-    var statusWarn by remember { mutableStateOf(false) }
-    var loadingSources by remember { mutableStateOf(false) }
-
-    // Series: temporada/episodio seleccionados y lista de episodios
-    var selSeason by remember { mutableStateOf<Int?>(null) }
-    var episodes by remember { mutableStateOf<List<Tmdb.Episode>>(emptyList()) }
-    var sourcesLabel by remember { mutableStateOf("") }
-    var imdbId by remember { mutableStateOf<String?>(null) }
-    var trailerKey by remember { mutableStateOf<String?>(null) }
-    // temporada/episodio a los que corresponden las fuentes mostradas
-    var ctxSeason by remember { mutableStateOf(-1) }
-    var ctxEpisode by remember { mutableStateOf(-1) }
-    // qué bloque muestra sus enlaces: -1 nada, 0 temporada completa, >0 ese episodio
-    var expandedEpisode by remember { mutableStateOf(-1) }
-
-    LaunchedEffect(title.tmdbId) {
-        Tmdb.detail(title.type, title.tmdbId) { d, _ ->
-            onMain {
-                detail = d; status = ""; statusWarn = false
-                if (d != null && d.type == "series" && d.seasons.isNotEmpty()) selSeason = d.seasons.first().season
-            }
-        }
-        Tmdb.imdbId(title.type, title.tmdbId) { id -> onMain { imdbId = id } }
-        Tmdb.trailer(title.type, title.tmdbId) { k -> onMain { trailerKey = k } }
-    }
-
-    fun openTrailer(key: String) {
-        // Abre la app de YouTube; si no está, el navegador
-        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$key"))) }
-            .onFailure { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$key"))) } }
-    }
-
-    // Al cambiar de temporada, carga sus episodios
-    LaunchedEffect(selSeason) {
-        val s = selSeason ?: return@LaunchedEffect
-        episodes = emptyList()
-        Tmdb.episodes(title.tmdbId, s) { list, _ -> onMain { episodes = list ?: emptyList() } }
-    }
-
-    // Busca en Peerflix, Torrentio y el addon extra a la vez, por IMDb id;
-    // combina, deduplica por infoHash (gana el de más seeders) y ordena por
-    // motor e idioma. La combinación se hace en el hilo principal (onMain).
-    fun runSearch(label: String, season: Int? = null, episode: Int? = null) {
-        loadingSources = true; sources = emptyList(); sourcesLabel = label
-        // Sin esto, el aviso de la búsqueda anterior seguía puesto aunque esta
-        // fuera bien: al recargar parecía que el fallo continuaba.
-        status = ""; statusWarn = false
-        ctxSeason = season ?: -1; ctxEpisode = episode ?: -1
-        val id = imdbId
-        // Los addons buscan por IMDb id: hace falta tenerlo, y en series hace falta
-        // el episodio concreto. Tu cuenta de Real-Debrid NO: se busca por nombre, así
-        // que funciona incluso sin IMDb id y salva los títulos que TMDB no mapea.
-        val usable = id != null && (title.type == "movie" || episode != null)
-        if (!usable) {
-            if (!RealDebrid.configured) {
-                loadingSources = false
-                status = if (id == null) "No se pudo identificar el título (sin IMDb id)"
-                else "Elige un episodio para ver sus enlaces"
-                statusWarn = id == null
-                return
-            }
-            // Sin IMDb id solo se puede mirar en tu cuenta, por nombre
-            RdEngine.streams(title.title) { l, e ->
-                onMain {
-                    loadingSources = false
-                    sources = Search.sortByEngineAndLang(l.orEmpty(), Prefs.languageOrder)
-                    if (sources.isEmpty()) { status = e ?: "Sin fuentes"; statusWarn = e != null }
-                }
-            }
-            return
-        }
-        val acc = mutableListOf<Search.Result>()
-        // Todos los motores por episodio, y en series otra vez a por PACKS de
-        // temporada. En castellano lo normal es que una serie se publique entera y
-        // no capitulo a capitulo: van en packs que el addon no sabe asociar a un
-        // episodio, asi que preguntando solo por el episodio no sale nada.
-        //
-        // El addon extra y la web de DonTorrent responden igual aunque no esten
-        // configurados (con una lista vacia), asi que la cuenta no depende de si
-        // estan puestos: si dependiera y se descontara mal, el contador nunca
-        // llegaria a cero y la busqueda se quedaria "Buscando fuentes..." para
-        // siempre.
-        //
-        // La web va aparte de los packs: busca por texto, y su resultado ya incluye
-        // los packs de temporada (que es justo para lo que se anadio), asi que no
-        // hay una segunda pasada para ella.
-        val engineCount = 3
-        val wantPacks = title.type == "series"
-        var remaining = (if (wantPacks) engineCount * 2 else engineCount) + 1
-        // Los fallos de TODOS los motores, no solo el del último en contestar:
-        // con `lastErr` se perdía el de Peerflix en cuanto fallaba Torrentio, y
-        // justo cuando falla la red fallan los dos a la vez. LinkedHashSet para
-        // no repetir el mismo mensaje dos veces (episodio y packs del mismo addon).
-        val errs = LinkedHashSet<String>()
-        /**
-         * Va PINTANDO los enlaces conforme contesta cada motor, en vez de esperar a
-         * que hayan contestado todos.
-         *
-         * Es lo que hacía que la busqueda pareciera lentisima: con seis peticiones
-         * (tres motores por episodio, tres por packs) se esperaba a la MAS LENTA
-         * para mostrar algo, asi que un addon atascado dejaba la ficha en blanco
-         * veinte segundos aunque los otros hubieran contestado al instante. Ahora
-         * la rueda solo indica que aun queda alguno por llegar.
-         */
-        /**
-         * Deja fuera lo que NO es del episodio que se esta mirando.
-         *
-         * Los enlaces llegaban mezclados -capitulos de otras temporadas y otros
-         * capitulos- por dos caminos: el motor de tu cuenta de RD emparejaba solo
-         * por el titulo de la serie, asi que devolvia todo lo que tuvieras de ella;
-         * y la busqueda de packs pregunta al addon por la serie ENTERA, que
-         * responde tambien con capitulos sueltos de cualquier temporada.
-         *
-         * Se filtra aqui, en la entrada comun, y no en cada motor: asi vale para
-         * los cuatro y para cualquiera que se anada despues. Lo que el nombre no
-         * permita juzgar se deja pasar; y lo que resulta ser un pack se marca como
-         * tal, para que al pulsarlo salga el selector de capitulos en vez de
-         * reproducir el primero.
-         */
-        fun relevantes(l: List<Search.Result>): List<Search.Result> {
-            if (season == null || episode == null) return l
-            return l.mapNotNull { r ->
-                when (Search.episodeFit("${r.name} ${r.info}", season, episode)) {
-                    Search.Fit.NO -> null
-                    // Si el addon ha dicho QUÉ fichero es este episodio, deja de
-                    // ser un cajón: es este episodio, y se reproduce directo.
-                    Search.Fit.PACK -> if (r.fileIdx != null) r.copy(pack = false)
-                        else if (r.pack) r else r.copy(pack = true)
-                    Search.Fit.OK -> r
-                }
-            }
-        }
-
-        fun part(list: List<Search.Result>?, err: String?) = onMain {
-            if (list != null) acc.addAll(relevantes(list)) else err?.let { errs.add(it) }
-            remaining--
-            // Un mismo torrent puede venir de varios motores: se queda el que trae
-            // mas seeders, pero recordando que lo dieron todos (asi sigue
-            // apareciendo en las pestanas de cada uno).
-            // La clave es dedupKey y no el infoHash: los capítulos sacados de un
-            // mismo pack COMPARTEN infoHash, y con él se fundirían en uno solo.
-            val byHash = LinkedHashMap<String, Search.Result>()
-            for (r in acc) {
-                val prev = byHash[r.dedupKey]
-                byHash[r.dedupKey] = if (prev == null) r
-                else (if (r.seeders > prev.seeders) r else prev).copy(
-                    engine = Search.mergeEngines(prev.engine, r.engine),
-                    // De cada campo se queda el que informa: un motor puede dar
-                    // el nombre del fichero y el otro solo su etiqueta.
-                    name = Search.bestName(prev.name, r.name),
-                    sizeBytes = maxOf(prev.sizeBytes, r.sizeBytes),
-                    seeders = maxOf(prev.seeders, r.seeders),
-                    quality = if (prev.quality != Search.QUALITY_OTHER) prev.quality else r.quality,
-                    lang = prev.lang ?: r.lang,
-                    info = prev.info.ifBlank { r.info },
-                    // Si alguno de los dos lo dio como pack, lo es...
-                    pack = prev.pack || r.pack,
-                    // ...salvo que uno de ellos sepa qué fichero es el episodio.
-                    fileIdx = prev.fileIdx ?: r.fileIdx
-                )
-            }
-            // Un pack del que YA se han sacado los capítulos no se enseña además
-            // entero: sería el mismo torrent dos veces, una útil y otra pidiendo
-            // elegir capítulo a mano.
-            val repartidos = byHash.values.filter { it.fileLink != null }.map { it.infoHash }.toSet()
-            sources = Search.sortByEngineAndLang(
-                byHash.values.filterNot { it.fileLink == null && it.infoHash in repartidos },
-                Prefs.languageOrder
-            )
-            if (remaining <= 0) {
-                loadingSources = false
-                if (sources.isEmpty()) {
-                    status = errs.joinToString("\n").ifBlank { "Sin fuentes" }
-                    statusWarn = errs.isNotEmpty()
-                }
-            }
-        }
-        ExtraAddon.streams(title.type, id!!, season, episode) { l, e -> part(l, e) }
-        Peerflix.streams(title.type, id, season, episode) { l, e -> part(l, e) }
-        Torrentio.streams(title.type, id, season, episode) { l, e -> part(l, e) }
-        // Tu propia cuenta de RD, por NOMBRE. Es lo que hace que un torrent
-        // anadido a mano salga luego aqui como un enlace mas.
-        RdEngine.streams(title.title) { l, e -> part(l, e) }
-        if (wantPacks) {
-            // Lo que falle aqui no importa: si los addons no contestan a un id de
-            // serie, simplemente no habra packs y nada empeora.
-            ExtraAddon.packs(id, season) { l -> part(l, null) }
-            Peerflix.packs(id, season) { l -> part(l, null) }
-            Torrentio.packs(id, season) { l -> part(l, null) }
-        }
-    }
-    fun loadSources(dt: Tmdb.Detail) = runSearch(dt.title)
-
-    // Los enlaces salen SOLOS al abrir la ficha (como Stremio). Se espera un
-    // momento al id de IMDb: sin el, Torrentio no se puede consultar.
-    var autoSearched by remember { mutableStateOf(false) }
-    LaunchedEffect(detail?.tmdbId, imdbId) {
-        val dt = detail ?: return@LaunchedEffect
-        if (dt.type == "series" || autoSearched) return@LaunchedEffect
-        if (imdbId == null) kotlinx.coroutines.delay(1500)
-        if (autoSearched) return@LaunchedEffect
-        autoSearched = true
-        loadSources(dt)
-    }
-
-    // En series NO se despliega nada solo. Antes se abría el primer episodio sin
-    // ver y sus enlaces empujaban el resto de la temporada hacia abajo: había que
-    // bajar un montón para llegar al episodio 2. Ahora la lista se ve entera y los
-    // enlaces salen al tocar el episodio que quieras.
-    // Al cambiar de temporada se cierra lo que hubiera abierto.
-    LaunchedEffect(selSeason) { expandedEpisode = -1 }
-
-    // Contexto para el reproductor (marcar visto + reanudar) según lo buscado.
-    //
-    // Acepta una temporada y un episodio CONCRETOS porque lo que se reproduce no
-    // siempre es el episodio que está abierto en la ficha: al sacar un capítulo de
-    // un pack, el bueno es el del fichero. Sin esto, ver el 3x05 desde un pack se
-    // apuntaba como visto en el 3x03, que era el que estaba abierto.
-    fun buildCtx(ovSeason: Int? = null, ovEpisode: Int? = null): PlayCtx {
-        val s = ovSeason ?: ctxSeason.takeIf { it > 0 }
-        val e = ovEpisode ?: ctxEpisode.takeIf { it > 0 }
-        val key = if (title.type == "series" && s != null) "series:${title.tmdbId}:$s:${e ?: 1}" else "movie:${title.tmdbId}"
-        val resumeMs = WatchStore.progressFor(key)?.let { if (!it.watched) (it.position * 1000).toLong() else 0L } ?: 0L
-        return PlayCtx(
-            title.tmdbId, title.type, s ?: -1, e ?: -1, title.title, title.poster, resumeMs,
-            // El título original es el que busca Peerflix (por texto)
-            query = detail?.originalTitle ?: title.title
-        )
-    }
-
-    BackHandler { onBack() }
-    // En la tele el foco empieza en "Volver": arriba a la izquierda, como en
-    // cualquier app de TV, y desde ahí se baja al contenido.
-    val backFocus = rememberTvFocus()
-    LaunchedEffect(title.tmdbId) {
-        if (!Tv.isTv) return@LaunchedEffect
-        kotlinx.coroutines.delay(150)
-        runCatching { backFocus.requestFocus() }
-    }
-
-    val dt = detail
-
-    // --- Piezas de la ficha, para poder colocarlas de dos formas distintas ---
-
-    val backButton: @Composable () -> Unit = {
-        TextButton(
-            onClick = onBack,
-            modifier = Modifier.padding(8.dp).tvFocusRing(focusRequester = backFocus)
-        ) { Text("← Volver", color = Color.White) }
-    }
-
-    val heading: @Composable () -> Unit = {
-        Text(title.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text(
-            listOfNotNull(
-                if (title.type == "series") "Serie" else "Película",
-                title.year.ifBlank { null },
-                if (title.rating > 0) "⭐ ${title.rating}" else null,
-                dt?.genres?.joinToString(" · ")?.ifBlank { null }
-            ).joinToString("  ·  "),
-            style = MaterialTheme.typography.bodySmall, color = Muted
-        )
-        if (dt != null && dt.overview.isNotBlank()) {
-            // La sinopsis se come la pantalla, y en la tele deja los enlaces fuera
-            // de cuadro: se enseñan unas líneas y el resto bajo "Ver más". El botón
-            // solo sale si de verdad se ha cortado algo, que lo dice el propio
-            // layout del texto: poner un "Ver más" que no despliega nada confunde
-            // más que no ponerlo.
-            var sinopsisAbierta by remember(dt.overview) { mutableStateOf(false) }
-            var sinopsisCortada by remember(dt.overview) { mutableStateOf(false) }
-            val lineas = if (Tv.isTv) 3 else 4
-            Text(
-                dt.overview,
-                style = if (Tv.isTv) MaterialTheme.typography.bodySmall
-                    else MaterialTheme.typography.bodyMedium,
-                maxLines = if (sinopsisAbierta) Int.MAX_VALUE else lineas,
-                overflow = TextOverflow.Ellipsis,
-                onTextLayout = { if (!sinopsisAbierta) sinopsisCortada = it.hasVisualOverflow }
-            )
-            if (sinopsisCortada || sinopsisAbierta) Text(
-                if (sinopsisAbierta) "Ver menos ▴" else "Ver más ▾",
-                color = Accent, style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier
-                    .tvClickable(RoundedCornerShape(8.dp)) { sinopsisAbierta = !sinopsisAbierta }
-                    .padding(vertical = 4.dp, horizontal = 6.dp)
-            )
-        }
-        if (status.isNotBlank()) Text(
-            status,
-            color = if (statusWarn) WarnAmber else Muted,
-            style = MaterialTheme.typography.bodySmall
-        )
-    }
-
-    // Tráiler + favorito. En la tele van en columna bajo la carátula; en el móvil,
-    // en fila con el resto del contenido.
-    val actions: @Composable (Boolean) -> Unit = { stacked ->
-        val trailerBtn: @Composable () -> Unit = {
-            trailerKey?.let { k ->
-                Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF87171)),
-                    onClick = { openTrailer(k) },
-                    modifier = (if (stacked) Modifier.fillMaxWidth() else Modifier)
-                        .tvFocusRing(NfShape)
-                ) { Text("🎬 Tráiler") }
-            }
-        }
-        // Marcar una PELÍCULA como vista a mano. En una película no hay lista de
-        // episodios donde mantener pulsado, así que va como botón: es además lo
-        // que se busca cuando ya la has visto fuera de la app y no quieres que te
-        // la sigan recomendando.
-        val vistaBtn: @Composable () -> Unit = {
-            if (title.type != "series") {
-                val vista = WatchStore.isWatched(title.tmdbId, "movie", null, null)
-                OutlinedButton(
-                    onClick = {
-                        if (vista) WatchStore.forget(title.tmdbId, "movie", null, null)
-                        else WatchStore.markWatched(
-                            title.tmdbId, "movie", null, null, title.title, title.poster
-                        )
-                    },
-                    modifier = (if (stacked) Modifier.fillMaxWidth() else Modifier)
-                        .tvFocusRing(NfShape)
-                ) { Text(if (vista) "✅ Vista" else "Marcar como vista") }
-            }
-        }
-        val favBtn: @Composable () -> Unit = {
-            if (Sync.enabled && Sync.email != null) {
-                val fid = "tmdb:${title.tmdbId}"
-                OutlinedButton(
-                    onClick = { Sync.toggleFavorite(title) },
-                    modifier = (if (stacked) Modifier.fillMaxWidth() else Modifier)
-                        .tvFocusRing(NfShape)
-                ) {
-                    Text(if (Sync.isFav(fid)) "❤ En Mi lista" else "🤍 Añadir a Mi lista")
-                }
-            }
-        }
-        if (stacked) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { trailerBtn(); vistaBtn(); favBtn() }
-        } else {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { trailerBtn(); vistaBtn(); favBtn() }
-        }
-    }
-
-    // Fuentes: película, o serie organizada por temporadas/episodios
-    val sourcesBlock: @Composable () -> Unit = {
-        if (dt != null && dt.type == "series" && dt.seasons.isNotEmpty()) {
-            Text("Temporadas", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                dt.seasons.forEach { s ->
-                    FilterChip(
-                        selected = selSeason == s.season,
-                        onClick = { selSeason = s.season; expandedEpisode = -1 },
-                        label = { Text("T${s.season} · ${s.episodes} ep.") },
-                        modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp))
-                    )
-                }
-            }
-            if (episodes.isNotEmpty()) Text(
-                "Toca un episodio para ver sus enlaces.",
-                color = Muted, style = MaterialTheme.typography.labelSmall
-            )
-            selSeason?.let { sn ->
-                // Una pulsación larga no se ve: hay que decirlo, o no existe.
-                if (episodes.isNotEmpty()) Text(
-                    "Mantén pulsado un episodio para marcarlo como visto (o quitarlo).",
-                    color = Muted, style = MaterialTheme.typography.labelSmall
-                )
-                // Sin "temporada completa": Peerflix y Torrentio dan enlaces
-                // por episodio (los packs de temporada salen entre ellos).
-                episodes.forEach { ep ->
-                    val open = expandedEpisode == ep.episode
-                    Card(
-                        Modifier.fillMaxWidth().tvClickableLong(
-                            RoundedCornerShape(12.dp), scale = 1.02f,
-                            // Marcar a mano lo que has visto por tu cuenta (en otra
-                            // app, en la tele de casa, hace años). Mantener pulsado
-                            // funciona igual con el dedo y con el mando.
-                            onLongClick = {
-                                if (WatchStore.isWatched(title.tmdbId, "series", sn, ep.episode))
-                                    WatchStore.forget(title.tmdbId, "series", sn, ep.episode)
-                                else WatchStore.markWatched(
-                                    title.tmdbId, "series", sn, ep.episode,
-                                    "${title.title} T${sn}E${ep.episode}", title.poster
-                                )
-                            }
-                        ) {
-                            if (open) {
-                                // Volver a tocarlo lo cierra: así se sigue
-                                // navegando la temporada sin estorbos.
-                                expandedEpisode = -1
-                            } else {
-                                expandedEpisode = ep.episode
-                                runSearch("${dt.title} · T${sn}E${ep.episode} · ${ep.name}", sn, ep.episode)
-                            }
-                        },
-                        colors = CardDefaults.cardColors(containerColor = Surface1)
-                    ) {
-                        Column(Modifier.padding(10.dp)) {
-                            // Estado del episodio: visto, empezado o sin tocar. El
-                            // "✓" pegado al texto se perdía entre el número y el
-                            // título; ahora va un icono en COLUMNA, siempre en el
-                            // mismo sitio, para poder recorrer la temporada de
-                            // arriba abajo y ver de un vistazo por dónde vas.
-                            val prog = WatchStore.progressFor("series:${title.tmdbId}:$sn:${ep.episode}")
-                            val seen = prog?.watched == true
-                            val avance = if (!seen && prog != null && prog.duration > 0)
-                                (prog.position / prog.duration).coerceIn(0.0, 1.0).toFloat() else 0f
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    if (seen) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
-                                    contentDescription = if (seen) "Visto" else "Sin ver",
-                                    tint = if (seen) OkGreen else Muted,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    "${ep.episode}. ${ep.name}" + (if (open) "  ▾" else "  ▸"),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    // Visto = apagado, como en Netflix: lo que
-                                    // destaca es lo que te queda por ver.
-                                    color = if (seen) Muted else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (seen) Text(
-                                    "Visto", color = OkGreen,
-                                    style = MaterialTheme.typography.labelSmall
-                                ) else if (avance > 0f) Text(
-                                    "${(avance * 100).toInt()}%", color = Accent,
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                            // Empezado y sin acabar: barra de por dónde vas
-                            if (avance > 0f) LinearProgressIndicator(
-                                progress = { avance },
-                                color = Accent,
-                                trackColor = Surface2,
-                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(3.dp)
-                            )
-                            if (ep.overview.isNotBlank()) Text(
-                                ep.overview, style = MaterialTheme.typography.labelSmall,
-                                color = Muted, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 4.dp)
-                            )
-                        }
-                    }
-                    // Enlaces JUSTO debajo del episodio elegido
-                    if (open) {
-                        SourcesSection(sources, loadingSources, sourcesLabel, title, ctx, { s, e -> buildCtx(s, e) }, onPlayUrl, onCastMagnet, onOpenDownloads)
-                    }
-                }
-            }
-        } else {
-            // Los enlaces se cargan solos; esto es solo para reintentar
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (loadingSources) "Buscando fuentes…" else "Enlaces",
-                    style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
-                if (!loadingSources && dt != null) Text(
-                    "🔄 Recargar", color = Accent, style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier
-                        .tvClickable(RoundedCornerShape(8.dp)) { expandedEpisode = -1; loadSources(dt) }
-                        .padding(6.dp)
-                )
-            }
-            SourcesSection(sources, loadingSources, sourcesLabel, title, ctx, { s, e -> buildCtx(s, e) }, onPlayUrl, onCastMagnet, onOpenDownloads)
-        }
-    }
-
-    if (Tv.isTv) {
-        // TELE (al estilo de Stremio para TV): la carátula ENTERA a la izquierda
-        // con sus acciones debajo, y a la derecha la ficha y los enlaces. Así los
-        // enlaces se ven de entrada, en vez de quedar por debajo de un banner que
-        // se comía la pantalla y obligaba a bajar mucho.
-        Row(
-            Modifier.fillMaxSize().padding(
-                start = Tv.overscan, end = Tv.overscan, top = Tv.gap, bottom = Tv.gap
-            ),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Column(
-                Modifier.width(Tv.posterWidth).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(Tv.gap)
-            ) {
-                backButton()
-                AsyncImage(
-                    model = title.poster,
-                    contentDescription = title.title,
-                    // Fit y no Crop: la carátula se ve completa, sin recortar
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(12.dp))
-                )
-                actions(true)
-            }
-            Column(
-                Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(Tv.gap)
-            ) {
-                heading()
-                sourcesBlock()
-                Spacer(Modifier.height(16.dp))
-            }
-        }
-    } else {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-            Box {
-                AsyncImage(
-                    model = dt?.backdrop ?: title.poster,
-                    contentDescription = null, contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxWidth().height(220.dp)
-                )
-                backButton()
-            }
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                heading()
-                actions(false)
-                sourcesBlock()
-                Spacer(Modifier.height(24.dp))
-            }
-        }
     }
 }

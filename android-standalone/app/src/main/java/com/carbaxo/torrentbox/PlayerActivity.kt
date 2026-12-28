@@ -1,6 +1,10 @@
 package com.carbaxo.torrentbox
 
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
@@ -8,59 +12,67 @@ import android.os.Handler
 import android.os.Looper
 import android.view.GestureDetector
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.DefaultTimeBar
 import androidx.media3.ui.PlayerView
-import androidx.media3.ui.TrackSelectionDialogBuilder
 import com.google.android.gms.cast.framework.CastButtonFactory
 
+/**
+ * El reproductor.
+ *
+ * Con el dedo: doble toque a los lados salta 10 s, deslizar a la derecha cambia el
+ * volumen y a la izquierda el brillo. Con el mando: izquierda y derecha saltan 10 s,
+ * el botón central pausa y arriba o abajo sacan los controles.
+ */
 @UnstableApi
 class PlayerActivity : AppCompatActivity() {
 
     private var player: ExoPlayer? = null
     private lateinit var playerView: PlayerView
-    private lateinit var toast: TextView       // feedback de gestos (volumen/brillo/salto)
-    private lateinit var nextBtn: TextView     // "Siguiente episodio"
-    private lateinit var overlay: LinearLayout // botones propios (velocidad, audio, SRT)
+    private lateinit var toast: TextView
+    private lateinit var topBar: LinearLayout
+    private lateinit var titleView: TextView
+    private lateinit var nextCard: TextView
 
     private val mainH = Handler(Looper.getMainLooper())
 
-    // Contexto del título (para marcar visto / continuar viendo / siguiente ep.)
-    private var tmdbId = -1
-    private var mediaType = "movie"
-    private var season = -1
-    private var episode = -1
-    private var titleName = ""
-    private var poster: String? = null
-    private var imdb: String? = null
-    private var currentUrl: String = ""
+    /** Lo que se está viendo; cambia al pasar de capítulo. */
+    private var c = PlayCtx()
+    private var url = ""
 
-    private val speeds = floatArrayOf(1f, 1.25f, 1.5f, 2f, 0.5f, 0.75f)
-    private var speedIdx = 0
+    // Siguiente capítulo: se prepara un poco antes de acabar, para que entre al momento
+    private var nextUrl: String? = null
+    private var nextCtx: PlayCtx? = null
+    private var nextAsked = false
+    private var nextDismissed = false
+    private var countdown = -1
+    private var cancelNext: () -> Unit = {}
 
-    // Con qué se está viendo, para que el SIGUIENTE EPISODIO use lo mismo
-    // (mismo motor y misma calidad/idioma), igual que hace Stremio.
-    private var srcEngine = ""
-    private var srcQuality = ""
-    private var srcLang: String? = null
-    private var srcQuery = ""     // título original, para buscar en Peerflix
+    private var retries = 0
 
-    // Selector de subtítulos externos (.srt/.vtt/.ass)
     private val pickSubtitle = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
@@ -73,180 +85,145 @@ class PlayerActivity : AppCompatActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableImmersive()
 
-        val directUrl = intent.getStringExtra("url")
-        tmdbId = intent.getIntExtra("tmdbId", -1)
-        mediaType = intent.getStringExtra("type") ?: "movie"
-        season = intent.getIntExtra("season", -1)
-        episode = intent.getIntExtra("episode", -1)
-        titleName = intent.getStringExtra("name") ?: ""
-        poster = intent.getStringExtra("poster")
-        srcEngine = intent.getStringExtra("engine") ?: ""
-        srcQuality = intent.getStringExtra("quality") ?: ""
-        srcLang = intent.getStringExtra("lang")
-        srcQuery = intent.getStringExtra("query") ?: ""
-        val resumeMs = intent.getLongExtra("resumeMs", 0L)
+        // Siempre una URL directa: streaming de Real-Debrid o un fichero descargado
+        url = intent.getStringExtra("url").orEmpty()
+        if (url.isBlank()) { finish(); return }
+        c = PlayCtx(
+            tmdbId = intent.getIntExtra("tmdbId", -1),
+            type = intent.getStringExtra("type") ?: "movie",
+            season = intent.getIntExtra("season", -1),
+            episode = intent.getIntExtra("episode", -1),
+            name = intent.getStringExtra("name") ?: "",
+            poster = intent.getStringExtra("poster"),
+            resumeMs = intent.getLongExtra("resumeMs", 0L),
+            engine = intent.getStringExtra("engine") ?: "",
+            quality = intent.getStringExtra("quality") ?: "",
+            lang = intent.getStringExtra("lang"),
+            query = intent.getStringExtra("query") ?: ""
+        )
 
-        // Siempre una URL directa: streaming de Real-Debrid o un fichero ya
-        // descargado por el DownloadManager.
-        if (directUrl.isNullOrBlank()) { finish(); return }
-        currentUrl = directUrl
+        buildUi()
+        setupGestures()
+        startPlayer()
 
+        CastManager.init(this)
+        // Si se elige una tele viendo algo aquí, sigue en ella por donde iba y el
+        // móvil pasa a ser el mando.
+        CastManager.onSessionChanged = { on -> if (on) toTv() }
+        if (CastManager.connected) toTv()
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    nextCard.visibility == View.VISIBLE -> dismissNext()
+                    Tv.isTv && playerView.isControllerFullyVisible -> playerView.hideController()
+                    else -> finish()
+                }
+            }
+        })
+    }
+
+    // ------------------------------------------------------------------
+    //  Pantalla
+    // ------------------------------------------------------------------
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    /** Botón oscuro que se vuelve blanco con el foco del mando, como el resto. */
+    private fun button(text: String, primary: Boolean = false, onClick: () -> Unit) = TextView(this).apply {
+        this.text = text
+        textSize = if (primary) 16f else 14f
+        typeface = Typeface.DEFAULT_BOLD
+        isFocusable = true
+        isClickable = true
+        setPadding(dp(16), dp(10), dp(16), dp(10))
+        fun shape(color: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(4).toFloat() }
+        val normal = if (primary) 0xFFE50914.toInt() else 0x99000000.toInt()
+        background = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), shape(0xFFFFFFFF.toInt()))
+            addState(intArrayOf(android.R.attr.state_pressed), shape(0xFFFFFFFF.toInt()))
+            addState(intArrayOf(), shape(normal))
+        }
+        setTextColor(
+            ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf(android.R.attr.state_pressed), intArrayOf()),
+                intArrayOf(0xFF000000.toInt(), 0xFF000000.toInt(), 0xFFFFFFFF.toInt())
+            )
+        )
+        setOnClickListener { onClick() }
+    }
+
+    private fun buildUi() {
         val root = FrameLayout(this)
+        root.setBackgroundColor(0xFF000000.toInt())
         playerView = PlayerView(this).apply {
             setShowSubtitleButton(true)
+            setShowNextButton(false); setShowPreviousButton(false)
+            setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
             controllerShowTimeoutMs = 3500
+            findViewById<DefaultTimeBar>(androidx.media3.ui.R.id.exo_progress)?.apply {
+                setPlayedColor(0xFFE50914.toInt()); setScrubberColor(0xFFE50914.toInt())
+                setKeyTimeIncrement(10_000)
+            }
         }
         root.addView(playerView, FrameLayout.LayoutParams(-1, -1))
 
-        // --- Botones propios (arriba a la derecha), visibles con el controlador ---
-        overlay = LinearLayout(this).apply {
+        topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(14), dp(16), dp(28))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xB3000000.toInt(), 0x00000000)
+            )
         }
-        fun mkBtn(text: String, onClick: () -> Unit): TextView = TextView(this).apply {
-            this.text = text
-            setTextColor(0xFFFFFFFF.toInt())
-            textSize = 14f
-            setPadding(28, 18, 28, 18)
-            setBackgroundColor(0x66000000)
-            setOnClickListener { onClick() }
+        titleView = TextView(this).apply {
+            setTextColor(0xFFFFFFFF.toInt()); textSize = 17f; typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
         }
-        val speedBtn = mkBtn("1×") {
-            speedIdx = (speedIdx + 1) % speeds.size
-            player?.setPlaybackSpeed(speeds[speedIdx])
-            (overlay.getChildAt(0) as TextView).text = "${speeds[speedIdx]}×"
-            showToast("Velocidad ${speeds[speedIdx]}×")
-        }
-        val audioBtn = mkBtn("Audio") {
-            val p = player ?: return@mkBtn
-            runCatching { TrackSelectionDialogBuilder(this, "Pista de audio", p, C.TRACK_TYPE_AUDIO).build().show() }
-        }
-        val srtBtn = mkBtn("SRT") {
-            runCatching { pickSubtitle.launch(arrayOf("*/*")) }
-        }
-        val lpBtn = LinearLayout.LayoutParams(-2, -2)
-        lpBtn.marginEnd = 12
-        overlay.addView(speedBtn, lpBtn); overlay.addView(audioBtn, lpBtn); overlay.addView(srtBtn, lpBtn)
-        // Botón de Chromecast (solo si hay Google Play Services)
-        runCatching {
+        topBar.addView(titleView, LinearLayout.LayoutParams(0, -2, 1f))
+        fun add(v: View) = topBar.addView(v, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        if (c.type == "series" && c.episode > 0) add(button("Siguiente capítulo") { goNext() })
+        if (!Tv.isTv) add(button("Subtítulo de archivo") { runCatching { pickSubtitle.launch(arrayOf("*/*")) } })
+        if (ExternalPlayer.vlcInstalled(this)) add(button("VLC") { openInVlc() })
+        if (!Tv.isTv) runCatching {
             val themed = androidx.appcompat.view.ContextThemeWrapper(this, R.style.Theme_TorrentBox_CastButton)
             val castBtn = androidx.mediarouter.app.MediaRouteButton(themed)
             CastButtonFactory.setUpMediaRouteButton(applicationContext, castBtn)
-            overlay.addView(castBtn, LinearLayout.LayoutParams(-2, -2))
+            add(castBtn)
         }
-        val lpOverlay = FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END)
-        lpOverlay.topMargin = 40; lpOverlay.rightMargin = 24
-        root.addView(overlay, lpOverlay)
+        root.addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
         playerView.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v ->
-            overlay.visibility = if (v == View.VISIBLE) View.VISIBLE else View.GONE
+            topBar.animate().cancel()
+            if (v == View.VISIBLE) { topBar.visibility = View.VISIBLE; topBar.animate().alpha(1f).setDuration(180).start() }
+            else topBar.animate().alpha(0f).setDuration(180).withEndAction { topBar.visibility = View.GONE }.start()
         })
 
-        // --- Aviso central para los gestos ---
         toast = TextView(this).apply {
-            setTextColor(0xFFFFFFFF.toInt()); textSize = 18f
-            setBackgroundColor(0x88000000.toInt()); setPadding(40, 24, 40, 24)
+            setTextColor(0xFFFFFFFF.toInt()); textSize = 18f; typeface = Typeface.DEFAULT_BOLD
+            background = GradientDrawable().apply { setColor(0xB3000000.toInt()); cornerRadius = dp(6).toFloat() }
+            setPadding(dp(18), dp(10), dp(18), dp(10))
             visibility = View.GONE
         }
-        root.addView(toast, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        root.addView(toast, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply { topMargin = dp(90) })
 
-        // --- Siguiente episodio (abajo a la derecha, aparece al terminar) ---
-        nextBtn = TextView(this).apply {
-            text = "▶ Siguiente episodio"
-            setTextColor(0xFFFFFFFF.toInt()); textSize = 16f
-            setBackgroundColor(0xCC7B5BF5.toInt()); setPadding(44, 28, 44, 28)
-            visibility = View.GONE
-            setOnClickListener { playNextEpisode() }
-        }
-        val lpNext = FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END)
-        lpNext.bottomMargin = 140; lpNext.rightMargin = 32
-        root.addView(nextBtn, lpNext)
-
+        nextCard = button("Siguiente capítulo", primary = true) { goNext() }.apply { visibility = View.GONE }
+        root.addView(nextCard, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
+            bottomMargin = dp(96); marginEnd = dp(28)
+        })
         setContentView(root)
-        setupGestures()
-
-        player = ExoPlayer.Builder(this).build().also { p ->
-            playerView.player = p
-            playerView.keepScreenOn = true
-            p.setMediaItem(MediaItem.fromUri(currentUrl))
-            p.prepare()
-            if (resumeMs > 0) p.seekTo(resumeMs)
-            p.playWhenReady = true
-            p.addListener(object : Player.Listener {
-                override fun onPlaybackStateChanged(state: Int) {
-                    if (state != Player.STATE_ENDED) return
-                    // Se marca AQUI. saveProgress() solo corre al salir del
-                    // reproductor, y para entonces un episodio terminado o bien ha
-                    // dejado la posicion en 0, o bien ya ha sido reemplazado por el
-                    // siguiente: el que acababas de ver entero no se marcaba nunca.
-                    marcarVisto()
-                    if (mediaType == "series" && episode > 0) nextBtn.visibility = View.VISIBLE
-                }
-            })
-        }
-
-        // El IMDb id hace falta para buscar el siguiente episodio en Torrentio
-        if (mediaType == "series" && tmdbId > 0) Tmdb.imdbId("series", tmdbId) { id -> imdb = id }
-
-        // Chromecast: la sesión es global (CastManager), compartida con la
-        // pantalla principal. Si se conecta una TV mientras vemos algo aquí, la
-        // reproducción se pasa a la TV, y al desconectar vuelve al móvil.
-        CastManager.init(this)
-        CastManager.onSessionChanged = { conn -> if (conn) switchToCast() else switchToLocal() }
-        if (CastManager.connected) switchToCast()
+        showTitle()
     }
 
-    // ------------------- Chromecast (sesión global: CastManager) -------------------
-    // La URL de Real-Debrid es HTTPS pública: la TV la descarga ella misma de los
-    // servidores de RD (el vídeo no pasa por el móvil). El CastManager se encarga
-    // de enviar la versión con audio AAC, porque el Chromecast no decodifica
-    // Dolby/DTS y se vería sin sonido.
-    private fun isCasting(): Boolean {
-        val cp = CastManager.player ?: return false
-        return CastManager.connected && playerView.player === cp
+    private fun showTitle() {
+        titleView.text = c.name + if (c.episode > 0) "  ·  T${c.season} E${c.episode}" else ""
     }
 
-    private fun switchToCast() {
-        val cp = CastManager.player ?: return
-        val local = player ?: return
-        if (playerView.player === cp) return
-        val pos = local.currentPosition
-        local.playWhenReady = false
-        playerView.player = cp   // el mando del reproductor controla la TV
-        showToast("📺 Enviando a la TV…", 2500)
-        CastManager.castUrl(
-            currentUrl,
-            PlayCtx(
-                tmdbId, mediaType, season, episode, titleName, poster, pos,
-                engine = srcEngine, quality = srcQuality, lang = srcLang, query = srcQuery
-            )
-        )
-        // Estado/avisos del CastManager (p. ej. si no hay versión convertida)
-        mainH.postDelayed({
-            if (CastManager.warning.isNotBlank()) showToast(CastManager.warning, 7000)
-            else if (CastManager.status.isNotBlank()) showToast(CastManager.status, 4000)
-        }, 2500)
-    }
-
-    private fun switchToLocal() {
-        val local = player ?: return
-        if (playerView.player === local) return
-        val pos = runCatching { CastManager.player?.currentPosition ?: 0L }.getOrDefault(0L)
-        playerView.player = local
-        if (local.playbackState == Player.STATE_IDLE) {
-            local.setMediaItem(MediaItem.fromUri(currentUrl))
-            local.prepare()
-        }
-        if (pos > 0) local.seekTo(pos)
-        local.playWhenReady = true
-        showToast("De vuelta al móvil")
-    }
-
-    /** Pantalla completa inmersiva: oculta barra de estado y de navegación. */
+    /** Pantalla completa: oculta la barra de estado y la de navegación. */
     private fun enableImmersive() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        val c = WindowInsetsControllerCompat(window, window.decorView)
-        c.hide(WindowInsetsCompat.Type.systemBars())
-        c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        val ctl = WindowInsetsControllerCompat(window, window.decorView)
+        ctl.hide(WindowInsetsCompat.Type.systemBars())
+        ctl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -254,7 +231,157 @@ class PlayerActivity : AppCompatActivity() {
         if (hasFocus) enableImmersive()
     }
 
-    // ------------------- Gestos -------------------
+    private var toastHide: Runnable? = null
+    private fun showToast(msg: String, durationMs: Long = 1000) {
+        toast.text = msg
+        toast.visibility = View.VISIBLE
+        toastHide?.let { mainH.removeCallbacks(it) }
+        toastHide = Runnable { toast.visibility = View.GONE }.also { mainH.postDelayed(it, durationMs) }
+    }
+
+    // ------------------------------------------------------------------
+    //  Reproducción
+    // ------------------------------------------------------------------
+
+    private fun startPlayer() {
+        val p = ExoPlayer.Builder(this)
+            .setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
+            // Más colchón que el de fábrica: aguanta bajones de wifi sin pararse
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(40_000, 120_000, 1_500, 4_000).build())
+            // Que se calle si entra una llamada o se quitan los auriculares
+            .setAudioAttributes(
+                AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+        player = p
+        // La pista de audio en el idioma de Ajustes, sin tener que buscarla en el menú
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .setPreferredAudioLanguages(*Prefs.languageOrder.map { it.substringBefore('-') }.filter { it.length == 2 }.distinct().toTypedArray())
+            .build()
+        playerView.player = p
+        p.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) retries = 0
+                if (state == Player.STATE_ENDED) finished()
+            }
+
+            override fun onPlayerError(error: PlaybackException) = failed(error)
+
+            override fun onTracksChanged(tracks: Tracks) {
+                val audio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                if (audio.isNotEmpty() && audio.none { it.isSupported }) showToast(
+                    "Este aparato no sabe reproducir el audio de este vídeo. Ábrelo con VLC o elige otro enlace.", 7000
+                )
+            }
+        })
+        play(url, c.resumeMs)
+        playerView.requestFocus()
+    }
+
+    private fun play(u: String, fromMs: Long) {
+        val p = player ?: return
+        url = u
+        p.setMediaItem(MediaItem.fromUri(u), fromMs.coerceAtLeast(0L))
+        p.prepare()
+        p.playWhenReady = true
+    }
+
+    /**
+     * Un corte de red se arregla solo: se vuelve a pedir por donde iba. Lo demás se
+     * explica y se ofrece una salida; antes la pantalla se quedaba en negro.
+     */
+    private fun failed(e: PlaybackException) {
+        val p = player ?: return
+        val network = e.errorCode in 2000..2999
+        if (network && retries < 4) {
+            retries++
+            showToast("Se ha cortado la conexión. Volviendo…", 3000)
+            mainH.postDelayed({ if (!isFinishing) { p.prepare(); p.playWhenReady = true } }, 1500L * retries)
+            return
+        }
+        saveProgress()
+        if (isFinishing) return
+        AlertDialog.Builder(this)
+            .setTitle("No se puede reproducir")
+            .setMessage(
+                if (network) "Se ha perdido la conexión con el vídeo."
+                else "Este aparato no puede con el formato de este vídeo. Prueba otro enlace" +
+                    if (ExternalPlayer.vlcInstalled(this)) " o ábrelo con VLC." else "."
+            )
+            .setPositiveButton("Reintentar") { _, _ -> retries = 0; p.prepare(); p.playWhenReady = true }
+            .setNegativeButton("Volver") { _, _ -> finish() }
+            .apply { if (ExternalPlayer.vlcInstalled(this@PlayerActivity)) setNeutralButton("Abrir con VLC") { _, _ -> openInVlc() } }
+            .show()
+    }
+
+    private val external = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        ExternalPlayer.result(r.data)?.let { (pos, dur) ->
+            if (pos < 0) markWatched() else record(pos, dur)
+            WatchStore.flush()
+        }
+        player?.release(); player = null
+        finish()
+    }
+
+    private fun openInVlc() {
+        val pos = player?.currentPosition ?: 0L
+        saveProgress()
+        player?.pause()
+        ExternalPlayer.open(this, url, titleView.text.toString(), pos, ExternalPlayer.VLC) { external.launch(it) }
+            ?.let { showToast(it, 4000) }
+    }
+
+    /** Pasa a la tele lo que se está viendo; el móvil se queda de mando. */
+    private fun toTv() {
+        val pos = player?.currentPosition ?: c.resumeMs
+        saveProgress()
+        CastManager.castUrl(url, c.copy(resumeMs = pos))
+        CastManager.openRemote = true
+        player?.release(); player = null
+        finish()
+    }
+
+    // ------------------------------------------------------------------
+    //  Mando
+    // ------------------------------------------------------------------
+
+    override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        val p = player
+        val free = p != null && !playerView.isControllerFullyVisible && nextCard.visibility != View.VISIBLE
+        if (free && p != null) {
+            when (e.keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (e.action == KeyEvent.ACTION_DOWN) {
+                        // Mantenido, cada vez salta más
+                        val step = when { e.repeatCount > 20 -> 60_000L; e.repeatCount > 6 -> 30_000L; else -> 10_000L }
+                        skip(if (e.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -step else step)
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) {
+                        p.playWhenReady = !p.playWhenReady
+                        playerView.showController()
+                    }
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(e)
+    }
+
+    private fun skip(ms: Long) {
+        val p = player ?: return
+        val end = p.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+        val to = (p.currentPosition + ms).coerceIn(0L, end)
+        p.seekTo(to)
+        showToast((if (ms < 0) "−" else "+") + "${kotlin.math.abs(ms) / 1000} s   ${clock(to)}")
+    }
+
+    // ------------------------------------------------------------------
+    //  Gestos
+    // ------------------------------------------------------------------
     private fun setupGestures() {
         val audio = getSystemService(AUDIO_SERVICE) as AudioManager
         val maxVol = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
@@ -275,8 +402,8 @@ class PlayerActivity : AppCompatActivity() {
                 val p = player ?: return true
                 val w = playerView.width
                 when {
-                    e.x < w / 3f -> { p.seekTo((p.currentPosition - 10_000).coerceAtLeast(0)); showToast("⏪ -10 s") }
-                    e.x > w * 2 / 3f -> { p.seekTo(p.currentPosition + 10_000); showToast("⏩ +10 s") }
+                    e.x < w / 3f -> skip(-10_000)
+                    e.x > w * 2 / 3f -> skip(10_000)
                     else -> p.playWhenReady = !p.playWhenReady
                 }
                 return true
@@ -286,34 +413,23 @@ class PlayerActivity : AppCompatActivity() {
                 val startX = e1?.x ?: return false
                 if (kotlin.math.abs(dY) < kotlin.math.abs(dX)) return false
                 if (startX > playerView.width / 2f) {
-                    // Derecha: volumen
                     volAcc = (volAcc + dY / h * maxVol * 1.5f).coerceIn(0f, maxVol.toFloat())
                     audio.setStreamVolume(AudioManager.STREAM_MUSIC, volAcc.toInt(), 0)
-                    showToast("🔊 ${(volAcc / maxVol * 100).toInt()}%")
+                    showToast("Volumen ${(volAcc / maxVol * 100).toInt()}%")
                 } else {
-                    // Izquierda: brillo
                     briAcc = (briAcc + dY / h * 1.5f).coerceIn(0.02f, 1f)
                     val attrs = window.attributes; attrs.screenBrightness = briAcc; window.attributes = attrs
-                    showToast("☀️ ${(briAcc * 100).toInt()}%")
+                    showToast("Brillo ${(briAcc * 100).toInt()}%")
                 }
                 return true
             }
         })
-        playerView.setOnTouchListener { _, ev ->
-            detector.onTouchEvent(ev)
-            true
-        }
+        playerView.setOnTouchListener { _, ev -> detector.onTouchEvent(ev); true }
     }
 
-    private var toastHide: Runnable? = null
-    private fun showToast(msg: String, durationMs: Long = 900) {
-        toast.text = msg
-        toast.visibility = View.VISIBLE
-        toastHide?.let { mainH.removeCallbacks(it) }
-        toastHide = Runnable { toast.visibility = View.GONE }.also { mainH.postDelayed(it, durationMs) }
-    }
-
-    // ------------------- Subtítulos externos -------------------
+    // ------------------------------------------------------------------
+    //  Subtítulos externos
+    // ------------------------------------------------------------------
     private fun applyExternalSubtitle(uri: Uri) {
         val p = player ?: return
         val name = uri.lastPathSegment ?: ""
@@ -326,175 +442,131 @@ class PlayerActivity : AppCompatActivity() {
             .setMimeType(mime).setLanguage("es").setLabel("Subtítulo externo")
             .setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
         val pos = p.currentPosition
-        val item = MediaItem.Builder().setUri(currentUrl).setSubtitleConfigurations(listOf(sub)).build()
-        p.setMediaItem(item, pos)
+        p.setMediaItem(MediaItem.Builder().setUri(url).setSubtitleConfigurations(listOf(sub)).build(), pos)
         p.prepare()
         p.playWhenReady = true
         showToast("Subtítulo cargado")
     }
 
-    // ------------------- Siguiente episodio -------------------
-    private fun playNextEpisode() {
-        val id = imdb
-        if (id == null) { showToast("No se pudo identificar la serie"); return }
-        nextBtn.visibility = View.GONE
-        saveProgress() // deja el actual registrado como visto
-        showToast("Buscando T${season}E${episode + 1}…")
-        trySources(id, season, episode + 1) { found ->
-            if (!found) {
-                // quizá era el último de la temporada: prueba la siguiente
-                showToast("Probando T${season + 1}E1…")
-                trySources(id, season + 1, 1) { ok2 ->
-                    if (!ok2) showToast("No hay fuentes del siguiente episodio")
+    // ------------------------------------------------------------------
+    //  Siguiente capítulo
+    // ------------------------------------------------------------------
+
+    private val hasNext: Boolean get() = c.type == "series" && c.episode > 0 && c.tmdbId > 0
+
+    /** Va mirando cuánto queda, cada segundo. */
+    private val ticker = object : Runnable {
+        override fun run() {
+            val p = player
+            if (p != null) {
+                val left = if (p.duration > 0) p.duration - p.currentPosition else Long.MAX_VALUE
+                if (hasNext && left < 120_000 && !nextAsked) prepareNext()
+                val credits = left < 40_000 && p.duration > 300_000
+                if (hasNext && nextUrl != null && credits && !nextDismissed && nextCard.visibility != View.VISIBLE) showNext()
+                if (countdown > 0) {
+                    countdown--
+                    nextCard.text = "Siguiente capítulo en $countdown"
+                    if (countdown == 0) goNext()
                 }
             }
+            mainH.postDelayed(this, 1000)
         }
     }
 
-    /** Busca fuentes del episodio y reproduce la mejor vía Real-Debrid. */
-    private fun trySources(imdbId: String, s: Int, e: Int, onDone: (Boolean) -> Unit) {
-        if (!RealDebrid.configured) {
-            showToast("Conecta Real-Debrid en Ajustes para el siguiente episodio")
-            onDone(true) // no seguimos probando temporadas: falta la configuración
+    private fun prepareNext(onReady: () -> Unit = {}, onFail: (String) -> Unit = {}, onStatus: (String) -> Unit = {}) {
+        nextAsked = true
+        cancelNext()
+        cancelNext = Sources.next(c, onStatus) { u, x, err ->
+            if (u != null && x != null) { nextUrl = u; nextCtx = x; onReady() } else onFail(err ?: "No hay más capítulos por ahora.")
+        }
+    }
+
+    private fun showNext() {
+        nextCard.text = "Siguiente capítulo"
+        nextCard.alpha = 0f
+        nextCard.visibility = View.VISIBLE
+        nextCard.animate().alpha(1f).setDuration(250).start()
+        if (Tv.isTv) nextCard.requestFocus()
+    }
+
+    private fun dismissNext() {
+        nextDismissed = true
+        countdown = -1
+        nextCard.visibility = View.GONE
+        playerView.requestFocus()
+    }
+
+    /** Ha llegado al final. */
+    private fun finished() {
+        // Se marca AQUÍ: al salir, un vídeo terminado puede tener la posición a 0
+        markWatched()
+        if (!hasNext) { finish(); return }
+        if (nextUrl != null && !nextDismissed) {
+            showNext()
+            countdown = 6
+            nextCard.text = "Siguiente capítulo en $countdown"
+        } else if (nextUrl == null) goNext() else playerView.showController()
+    }
+
+    private fun goNext() {
+        countdown = -1
+        val u = nextUrl
+        val x = nextCtx
+        if (u == null || x == null) {
+            showToast("Buscando el siguiente capítulo…", 20_000)
+            prepareNext(onReady = { goNext() }, onFail = { showToast(it, 4000) }, onStatus = { showToast(it, 20_000) })
             return
         }
-        val handle: (List<Search.Result>?) -> Unit = { list ->
-            val best = pickSameKind(list ?: emptyList())
-            mainH.post {
-                if (best == null) onDone(false)
-                else { onDone(true); playEpisode(best, s, e) }
-            }
-        }
-        // Mismo motor que el episodio que se estaba viendo (como Stremio). Importa
-        // para el idioma: si lo que se está viendo vino del addon extra o de Peerflix es que está
-        // en castellano, y continuar con un enlace de Torrentio lo dejaría en
-        // inglés a mitad de serie.
-        val noTorrentio = !srcEngine.contains(Search.ENGINE_TORRENTIO)
-        when {
-            srcEngine.contains(Search.ENGINE_EXTRA) && noTorrentio ->
-                ExtraAddon.streams("series", imdbId, s, e) { l, _ -> handle(l) }
-            srcEngine.contains(Search.ENGINE_PEERFLIX) && noTorrentio ->
-                Peerflix.streams("series", imdbId, s, e) { l, _ -> handle(l) }
-            else -> Torrentio.streams("series", imdbId, s, e) { l, _ -> handle(l) }
-        }
-    }
-
-    /** Resuelve el enlace elegido en Real-Debrid y lo pone en marcha. */
-    private fun playEpisode(best: Search.Result, s: Int, e: Int) {
-        showToast("Cargando ${best.name.take(40)}…")
-        // Con el fileIdx: si el siguiente episodio viene de un pack, hay que pedir
-        // SU fichero. Sin esto, "siguiente episodio" volvía al capítulo 1.
-        RealDebrid.streamMagnet(best.magnet, best.fileIdx) { url, _, err, progress ->
-            mainH.post {
-                when {
-                    url != null -> switchTo(url, s, e)
-                    progress != null -> showToast("Real-Debrid lo está preparando… ${progress}%")
-                    else -> showToast(err ?: "Error de Real-Debrid")
-                }
-            }
-        }
-    }
-
-    /**
-     * Elige el enlace más parecido al que se está viendo: primero el mismo motor,
-     * luego la misma calidad (1080p, 4K…) y el mismo idioma; si no hay nada
-     * igual, se va relajando hasta quedarse con el mejor por idioma y seeders.
-     */
-    private fun pickSameKind(list: List<Search.Result>): Search.Result? {
-        if (list.isEmpty()) return null
-        val byLang = Search.sortByLang(list, Prefs.languageOrder)
-        val sameEngine = byLang.filter { srcEngine.isBlank() || it.fromEngine(srcEngine.split('+').first()) }
-            .ifEmpty { byLang }
-        val q = srcQuality.takeIf { it.isNotBlank() && it != "Unknown" }
-        val l = srcLang
-        return sameEngine.firstOrNull { r -> q != null && r.quality == q && l != null && r.lang == l }
-            ?: sameEngine.firstOrNull { r -> q != null && r.quality == q }
-            ?: sameEngine.firstOrNull { r -> l != null && r.lang == l }
-            ?: sameEngine.first()
-    }
-
-    /** Cambia el reproductor al nuevo episodio, actualizando el contexto de progreso. */
-    private fun switchTo(url: String, s: Int, e: Int) {
-        // Lo que se estaba viendo se guarda ANTES de cambiar los campos: si no, el
-        // progreso del episodio que dejas se apuntaria en el que empieza.
+        // Lo que se deja se guarda ANTES de cambiar: si no, se apuntaría al que empieza
         saveProgress()
-        season = s; episode = e
-        currentUrl = url
-        if (isCasting()) {
-            // Sigue en la TV, con su versión de audio compatible
-            CastManager.castUrl(
-                url,
-                PlayCtx(
-                    tmdbId, mediaType, s, e, titleName, poster, 0L,
-                    engine = srcEngine, quality = srcQuality, lang = srcLang, query = srcQuery
-                )
-            )
-        } else {
-            val p = player ?: return
-            p.setMediaItem(MediaItem.fromUri(url))
-            p.prepare()
-            p.playWhenReady = true
-        }
-        showToast("T${s}E$e")
+        c = x
+        nextUrl = null; nextCtx = null; nextAsked = false; nextDismissed = false
+        nextCard.visibility = View.GONE
+        showTitle()
+        play(u, 0L)
+        playerView.requestFocus()
+        showToast("T${c.season} E${c.episode}", 2000)
     }
 
-    // ------------------- Progreso -------------------
+    // ------------------------------------------------------------------
+    //  Por dónde vas
+    // ------------------------------------------------------------------
 
-    /**
-     * Da por VISTO lo que se esta reproduciendo. Se llama al llegar al final.
-     */
-    private fun marcarVisto() {
-        if (tmdbId <= 0) return
+    private fun markWatched() {
         WatchStore.markWatched(
-            tmdbId = tmdbId, type = mediaType,
-            season = season.takeIf { it > 0 }, episode = episode.takeIf { it > 0 },
-            name = titleName, poster = poster
+            c.tmdbId, c.type, c.season.takeIf { it > 0 }, c.episode.takeIf { it > 0 }, c.name, c.poster
         )
     }
 
-    /**
-     * Autoguardado cada 10 s mientras se reproduce.
-     *
-     * Hasta ahora el progreso solo se guardaba en onStop/onDestroy, asi que
-     * cerrar la app de un tiron -o que el sistema la matara- se llevaba por
-     * delante todo lo visto en esa sesion. La emision a la TV ya lo hacia asi;
-     * el reproductor de la app, no.
-     */
-    private val autoguardado = object : Runnable {
-        override fun run() {
-            saveProgress()
-            mainH.postDelayed(this, 10_000)
-        }
-    }
+    private fun record(posMs: Long, durMs: Long) = WatchStore.record(
+        c.tmdbId, c.type, c.season.takeIf { it > 0 }, c.episode.takeIf { it > 0 }, c.name, c.poster,
+        posMs / 1000.0, if (durMs > 0) durMs / 1000.0 else 0.0
+    )
 
     private fun saveProgress() {
-        // Si estamos emitiendo, la posición buena es la de la TV
-        val p = (if (isCasting()) CastManager.player else player) ?: return
-        val posMs = p.currentPosition
-        val durMs = p.duration // puede ser negativo si aún no se conoce
-        if (tmdbId > 0 && posMs > 5000) {
-            WatchStore.record(
-                tmdbId = tmdbId,
-                type = mediaType,
-                season = season.takeIf { it > 0 },
-                episode = episode.takeIf { it > 0 },
-                name = titleName,
-                poster = poster,
-                position = posMs / 1000.0,
-                duration = if (durMs > 0) durMs / 1000.0 else 0.0
-            )
+        val p = player ?: return
+        // Terminado: ya está marcado, y su posición no vale
+        if (p.playbackState == Player.STATE_ENDED) return
+        if (c.tmdbId > 0 && p.currentPosition > 5000) record(p.currentPosition, p.duration)
+    }
+
+    /** Cada 10 s: si el sistema cierra la app de golpe, no se pierde por dónde ibas. */
+    private val autosave = object : Runnable {
+        override fun run() {
+            if (player?.isPlaying == true) saveProgress()
+            mainH.postDelayed(this, 10_000)
         }
     }
 
     override fun onStart() {
         super.onStart()
-        mainH.removeCallbacks(autoguardado)
-        mainH.postDelayed(autoguardado, 10_000)
+        mainH.removeCallbacks(autosave); mainH.postDelayed(autosave, 10_000)
+        mainH.removeCallbacks(ticker); mainH.postDelayed(ticker, 1000)
     }
 
     override fun onStop() {
         super.onStop()
-        mainH.removeCallbacks(autoguardado)
+        mainH.removeCallbacks(autosave); mainH.removeCallbacks(ticker)
         saveProgress()
         WatchStore.flush()
         player?.playWhenReady = false
@@ -502,11 +574,8 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        mainH.removeCallbacks(autoguardado)
-        saveProgress()
-        WatchStore.flush()
-        // La sesión de Cast es global (CastManager): no se libera aquí, solo se
-        // deja de escuchar para no avisar a una pantalla ya destruida.
+        cancelNext()
+        mainH.removeCallbacksAndMessages(null)
         CastManager.onSessionChanged = null
         player?.release()
         player = null
