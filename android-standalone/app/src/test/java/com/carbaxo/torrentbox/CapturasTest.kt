@@ -1,0 +1,124 @@
+package com.carbaxo.torrentbox
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Looper
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.MotionEvent
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.time.Duration
+
+/**
+ * Recorre la app de verdad en tamaño móvil, tableta y tele y guarda una imagen de cada
+ * pantalla, para revisar las proporciones sin tener los aparatos delante. Necesita red
+ * y la clave de TMDB, así que solo corre si se pide:
+ *
+ *     CAPTURAS=1 ./gradlew testDebugUnitTest --tests '*CapturasTest' -PTMDB_KEY=…
+ *
+ * Las deja en app/build/capturas.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34])
+class CapturasTest {
+    private lateinit var a: MainActivity
+
+    private fun abrir(tele: Boolean) {
+        assumeTrue(System.getenv("CAPTURAS") == "1")
+        val ctx = RuntimeEnvironment.getApplication()
+        if (tele) shadowOf(ctx.packageManager).setSystemFeature("android.software.leanback", true)
+        fun p(key: String, name: String, pos: Int, at: Int, s: Int? = null, e: Int? = null) =
+            """{"key":"$key","titleId":"${key.split(":").take(2).joinToString(":")}","name":"$name","position":$pos,""" +
+                """"duration":7200,"watched":${pos > 6500},"updatedAt":"2025-01-0$at"""" +
+                (if (s != null) ""","season":$s,"episode":$e""" else "") + "}"
+        ctx.getSharedPreferences("tcv_prefs", Context.MODE_PRIVATE).edit().putString(
+            "progress",
+            "[" + listOf(
+                p("movie:157336", "Interstellar", 2500, 9), p("series:1396:1:2", "Breaking Bad", 7100, 8, 1, 2),
+                p("movie:680", "Pulp Fiction", 5400, 7), p("movie:603", "Matrix", 7100, 6)
+            ).joinToString(",") + "]"
+        ).commit()
+        a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+    }
+
+    /** Deja pasar tiempo de verdad (red) y de animaciones a la vez. */
+    private fun espera(ms: Int) = repeat(ms / 50) {
+        Thread.sleep(50)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
+    }
+
+    private fun foto(nombre: String) {
+        val v = a.window.decorView
+        val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
+        v.draw(Canvas(b))
+        val f = File("build/capturas/$nombre.jpg").apply { parentFile!!.mkdirs() }
+        f.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 80, it) }
+    }
+
+    private fun tecla(k: Int, veces: Int = 1) = repeat(veces) {
+        a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, k))
+        a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, k))
+        espera(400)
+    }
+
+    /** En fracciones de la pantalla. */
+    private fun toca(x: Double, y: Double) {
+        val v = a.window.decorView
+        val t = SystemClock.uptimeMillis()
+        for (ac in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            a.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), ac, (x * v.width).toFloat(), (y * v.height).toFloat(), 0))
+            espera(100)
+        }
+    }
+
+    private fun tactil(n: String, abajo: Boolean) {
+        espera(9000); foto("$n-1-inicio")
+        // Las pestañas: abajo en el móvil, a la izquierda en lo ancho
+        for (i in 1..4) {
+            if (abajo) toca((i + 0.5) / 5, 0.965) else toca(0.03, listOf(0.0, 0.23, 0.33, 0.43, 0.53)[i])
+            espera(1200); foto("$n-${i + 1}-pestana")
+        }
+    }
+
+    @Test @Config(qualifiers = "w411dp-h891dp-port-xhdpi")
+    fun movil() { abrir(false); tactil("movil", true) }
+
+    @Test @Config(qualifiers = "w411dp-h891dp-port-xhdpi")
+    fun movilFicha() {
+        abrir(false); espera(9000)
+        toca(0.5, 0.2); espera(9000); foto("movil-6-pelicula")
+    }
+
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi")
+    fun tableta() { abrir(false); tactil("tableta", false) }
+
+    @Test @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    fun tele() {
+        abrir(true); espera(9000); foto("tele-1-inicio")
+        tecla(KeyEvent.KEYCODE_DPAD_RIGHT); foto("tele-2-derecha")
+        tecla(KeyEvent.KEYCODE_DPAD_DOWN, 2); espera(1500); foto("tele-3-abajo")
+        tecla(KeyEvent.KEYCODE_DPAD_CENTER); espera(9000); foto("tele-4-ficha")
+        tecla(KeyEvent.KEYCODE_DPAD_DOWN); foto("tele-5-ficha-abajo")
+        tecla(KeyEvent.KEYCODE_BACK); espera(1500); foto("tele-6-vuelta")
+        tecla(KeyEvent.KEYCODE_DPAD_LEFT, 3); espera(800); foto("tele-7-menu")
+        tecla(KeyEvent.KEYCODE_DPAD_DOWN); tecla(KeyEvent.KEYCODE_DPAD_CENTER); espera(1500); foto("tele-8-buscar")
+    }
+
+    @Test @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    fun teleSerie() {
+        abrir(true); espera(9000)
+        tecla(KeyEvent.KEYCODE_DPAD_RIGHT); tecla(KeyEvent.KEYCODE_DPAD_CENTER); espera(9000); foto("tele-9-serie")
+        tecla(KeyEvent.KEYCODE_DPAD_DOWN, 3); foto("tele-9b-episodios")
+    }
+}

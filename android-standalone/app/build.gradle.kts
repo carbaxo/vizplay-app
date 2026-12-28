@@ -97,6 +97,10 @@ android {
         compose = true
         buildConfig = true
     }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all { it.maxHeapSize = "3g" }
+    }
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -149,4 +153,6 @@ dependencies {
     // Pruebas de las reglas (visto, packs, qué se manda a la tele): sin Android
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    // Capturas de las pantallas sin emulador (CapturasTest)
+    testImplementation("org.robolectric:robolectric:4.13")
 }
