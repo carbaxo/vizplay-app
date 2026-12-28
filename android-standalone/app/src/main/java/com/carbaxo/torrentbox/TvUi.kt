@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -216,4 +217,22 @@ fun tvEnterFocus(key: Any?, wanted: FocusRequester?, ready: Boolean = true): Mod
         }
     }
     return Modifier.onFocusChanged { inside = it.hasFocus }.focusRequester(all).focusGroup()
+}
+
+/**
+ * Una fila recuerda en qué carátula estabas al salir de ella y vuelve a la misma. Es lo que
+ * hace `focusRestorer`, pero sin «sujetar» la fila en la lista: al cambiar de Películas a
+ * Series la fila sujeta desaparecía y Compose cerraba la app al bajar con el mando.
+ */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
+fun Modifier.tvRowFocus(): Modifier {
+    val row = remember { FocusRequester() }
+    return this
+        .focusRequester(row)
+        .focusProperties {
+            exit = { row.saveFocusedChild(); FocusRequester.Default }
+            enter = { if (row.restoreFocusedChild()) FocusRequester.Cancel else FocusRequester.Default }
+        }
+        .focusGroup()
 }

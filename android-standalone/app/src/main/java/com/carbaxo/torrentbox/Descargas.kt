@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -19,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -221,9 +223,10 @@ private fun SeriesDownloads(
         onClose = { deleting = false }
     ) { deleting = false; g.jobs.forEach { Downloads.remove(ctx, it.id) }; onBack() }
 
+    val first = rememberTvFocus()
     val bySeason = g.jobs.groupBy { DownloadRules.number(it)?.first ?: 0 }
     LazyColumn(
-        Modifier.fillMaxSize().then(tvEnterFocus(moved, null)),
+        Modifier.fillMaxSize().then(tvEnterFocus(moved, first)),
         contentPadding = PaddingValues(start = sideMargin(), end = sideMargin(), top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -248,7 +251,8 @@ private fun SeriesDownloads(
                 val j = l[i]
                 val name = DownloadRules.number(j)?.let { "Capítulo ${it.second}" } ?: DownloadRules.cleanName(j.name)
                 val p = j.prog()
-                if (!j.done) ActiveRow(j, name, onMenu = { onMenu(j) })
+                Box(if (j.id == g.first.id) Modifier.focusRequester(first).focusGroup() else Modifier) {
+                if (!j.done) ActiveRow(j, name, poster = false, onMenu = { onMenu(j) })
                 else JobRow(
                     j, name,
                     listOf(
@@ -262,6 +266,7 @@ private fun SeriesDownloads(
                     bar = p?.takeIf { it.inProgress }?.fraction, warn = j.broken, poster = false,
                     icon = Icons.Filled.PlayArrow, iconText = "Ver", onMenu = { onMenu(j) }
                 ) { if (j.broken) onMenu(j) else onPlay(j) }
+                }
             }
         }
     }
@@ -281,12 +286,12 @@ private fun InfoCard(title: String, f: Float, text: String) {
 
 /** Una descarga en marcha o parada: pulsarla la pausa o la continúa. */
 @Composable
-private fun ActiveRow(j: Downloads.Job, title: String, onMenu: () -> Unit) {
+private fun ActiveRow(j: Downloads.Job, title: String, poster: Boolean = true, onMenu: () -> Unit) {
     val ctx = LocalContext.current
     val going = going(j)
     JobRow(
         j, title, DownloadRules.status(j, !Prefs.downloadOverMobile && RdDownloads.metered(ctx)),
-        bar = if (j.known) j.pct else if (j.running) -1f else 0f, warn = j.failed, dim = !going,
+        bar = if (j.known) j.pct else if (j.running) -1f else 0f, warn = j.failed, dim = !going, poster = poster,
         icon = if (going) Icons.Filled.Pause else Icons.Filled.PlayArrow, iconText = if (going) "Pausar" else "Continuar",
         onMenu = onMenu
     ) { if (going) Downloads.pause(ctx, j.id) else Downloads.resume(ctx, j.id) }

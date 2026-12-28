@@ -24,7 +24,6 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -152,7 +151,7 @@ fun DiscoverScreen(
         Column(Modifier.padding(top = 14.dp)) {
             SectionTitle(name, Modifier.padding(horizontal = margin))
             LazyRow(
-                Modifier.focusGroup().focusRestorer(),
+                Modifier.tvRowFocus(),
                 state = st.fila("$type|$name"),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(horizontal = margin, vertical = 10.dp)
@@ -232,7 +231,7 @@ fun DiscoverScreen(
                 Column(Modifier.padding(top = 10.dp)) {
                     SectionTitle(CONT, Modifier.padding(horizontal = margin))
                     LazyRow(
-                        Modifier.focusGroup().focusRestorer(),
+                        Modifier.tvRowFocus(),
                         state = st.fila("$type|$CONT"),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         contentPadding = PaddingValues(horizontal = margin, vertical = 10.dp)
