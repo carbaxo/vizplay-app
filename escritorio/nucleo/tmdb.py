@@ -76,6 +76,8 @@ class Title:
     poster: str | None
     rating: float
     type: str  # "movie" | "series"
+    backdrop: str | None = None      # para la portada de Inicio
+    overview: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -96,6 +98,8 @@ def _map_title(o: dict, tipo: str) -> Title | None:
         poster=IMG + poster if poster else None,
         rating=int(float(o.get("vote_average") or 0) * 10) / 10.0,
         type=tipo,
+        backdrop=BACKDROP + o["backdrop_path"] if o.get("backdrop_path") else None,
+        overview=o.get("overview") or "",
     )
 
 
@@ -165,7 +169,24 @@ def detail(tipo: str, tmdb_id: int) -> dict:
         "genres": [g.get("name", "") for g in (d.get("genres") or [])][:4],
         "runtime": d.get("runtime") or 0,
         "seasons": seasons,
+        "aired": _emitidos(d, seasons),
     }
+
+
+def _emitidos(d: dict, seasons: list[dict]) -> dict[int, int]:
+    """Capítulos ya emitidos por temporada: TMDB cuenta también los anunciados."""
+    ult = d.get("last_episode_to_air") or {}
+    s, e = ult.get("season_number") or 0, ult.get("episode_number") or 0
+    out = {}
+    for t in seasons:
+        if s and t["season"] > s:
+            continue
+        out[t["season"]] = min(t["episodes"], e) if t["season"] == s and e else t["episodes"]
+    return out
+
+
+def aired(tmdb_id: int) -> dict[int, int]:
+    return detail("series", tmdb_id)["aired"]
 
 
 def recommendations(seeds: list[tuple[int, str]]) -> list[Title]:

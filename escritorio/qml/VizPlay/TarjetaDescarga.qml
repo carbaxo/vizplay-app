@@ -57,7 +57,14 @@ Rectangle {
             Boton { text: "Borrar"; icono: "borrar"; tipo: "texto"; onClicked: confirmar.open() }
         }
     }
-    function ver() { App.reproducir({ url: backend.urlLocal(t.d.file), name: t.d.name, type: "movie", tmdbId: -1 }) }
+    // Lo descargado desde una ficha sabe qué título es: también cuenta como visto,
+    // sigue por donde iba y pasa al siguiente capítulo.
+    function ver() {
+        const c = t.d.ctx ? Object.assign({}, t.d.ctx) : { name: t.d.name, type: "movie", tmdbId: -1 }
+        c.url = backend.urlLocal(t.d.file)
+        c.resume = c.tmdbId > 0 ? App.reanudar(App.clave(c.tmdbId, c.type, c.season, c.episode)) : 0
+        App.reproducir(c)
+    }
 
     Dialogo {
         id: confirmar

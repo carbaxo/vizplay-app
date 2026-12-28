@@ -2,9 +2,8 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
-// Descubrir (DiscoverScreen). El selector Películas / Series manda en TODA la
-// pantalla: «Continuar viendo», «Mi lista» y «Recomendado para ti» muestran
-// solo lo del tipo elegido.
+// Inicio (Home.kt). El selector Películas / Series manda en los catálogos, «Mi
+// lista» y «Recomendado para ti»; «Continuar viendo» lleva siempre las dos cosas.
 Item {
     id: pag
     property string tipo: "movie"
@@ -23,15 +22,13 @@ Item {
         : [[10759, "Acción y aventura"], [35, "Comedia"], [18, "Drama"], [16, "Animación"], [80, "Crimen"],
            [9648, "Misterio"], [10765, "Ciencia ficción y fantasía"], [99, "Documental"], [10751, "Familia"]]
 
-    readonly property var continuar: {
-        const out = []
-        for (const p of (App.st.progress || [])) {
-            if (p.type !== tipo || p.watched || p.position <= 20) continue
-            if (p.duration > 0 && p.position / p.duration >= 0.95) continue
-            out.push(p)
-        }
-        out.sort((a, b) => a.updatedAt < b.updatedAt ? 1 : -1)
-        return out
+    // Películas y series JUNTAS: lo que se estaba viendo, sea lo que sea, es lo
+    // primero que se busca al abrir la app
+    readonly property var continuar: (App.st.continuar || []).filter(p => p.name)
+    // La portada: lo más destacado de los catálogos que tenga fondo
+    readonly property var portada: {
+        for (const f of filas) for (const t of f.items) if (t.backdrop) return t
+        return null
     }
     readonly property var miLista: (App.st.favorites || []).filter(f => f.type === tipo)
 
@@ -81,7 +78,7 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             spacing: Tema.px(16)
-            Etiqueta { text: "Descubrir"; estilo: "headlineSmall"; Layout.fillWidth: true }
+            Etiqueta { text: "Inicio"; estilo: "headlineSmall"; Layout.fillWidth: true }
             Segmentado {
                 opciones: [["movie", "Películas"], ["series", "Series"]]
                 valor: pag.tipo
@@ -99,25 +96,49 @@ Item {
                 estilo: "bodySmall"
                 text: "Los catálogos, las carátulas y las fichas salen de TMDB, que pide una clave gratuita. En la app de Android va dentro del APK; aquí se pega una vez en Ajustes."
             }
-            Boton { text: "Ir a Ajustes"; onClicked: App.irA(3) }
+            Boton { text: "Ir a Ajustes"; onClicked: App.irA(App.pagAjustes) }
         }
 
-        // Géneros (fuera en modo infantil: solo catálogos familiares)
-        ColumnLayout {
-            visible: App.st.prefs.tmdbKey && !App.kids
+        // Portada
+        Item {
+            id: hero
+            visible: pag.portada !== null
             Layout.fillWidth: true
-            spacing: Tema.px(6)
-            Etiqueta { text: "Géneros"; estilo: "labelMedium"; secundario: true }
-            Flow {
-                Layout.fillWidth: true
-                spacing: Tema.px(8)
-                Repeater {
-                    model: pag.generos
-                    Chip {
-                        required property var modelData
-                        text: modelData[1]
-                        onClicked: pag.explorar = { genre: modelData[0], name: modelData[1] }
-                    }
+            Layout.preferredHeight: Math.max(Tema.px(280), Math.min(Tema.px(460), pag.height * 0.46))
+            Imagen {
+                id: fondoHero
+                anchors.fill: parent
+                source: pag.portada ? pag.portada.backdrop : ""
+                radio: Tema.radioTarjeta
+                anchoFuente: 1280
+            }
+            Rectangle {
+                anchors.fill: parent
+                radius: Tema.radioTarjeta
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0; color: "#f0141414" }
+                    GradientStop { position: 0.45; color: "#99141414" }
+                    GradientStop { position: 0.85; color: "#00141414" }
+                }
+            }
+            ColumnLayout {
+                anchors.left: parent.left
+                anchors.bottom: parent.bottom
+                anchors.margins: Tema.px(28)
+                width: Math.min(parent.width - Tema.px(56), Tema.px(560))
+                spacing: Tema.px(10)
+                Etiqueta { Layout.fillWidth: true; text: pag.portada ? pag.portada.title : ""; estilo: "headlineLarge"; maximumLineCount: 2 }
+                Etiqueta {
+                    Layout.fillWidth: true
+                    visible: text !== ""
+                    text: pag.portada ? pag.portada.overview || "" : ""
+                    estilo: "bodyMedium"; maximumLineCount: 3; lineHeight: 1.2
+                }
+                Row {
+                    spacing: Tema.px(10)
+                    Boton { text: "Ver"; icono: "play"; onClicked: App.abrirFicha(Object.assign({ verYa: true }, pag.portada)) }
+                    Boton { text: "Más información"; icono: "info"; tipo: "secundario"; onClicked: App.abrirFicha(pag.portada) }
                 }
             }
         }
@@ -164,8 +185,10 @@ Item {
             titulo: "Continuar viendo"
             items: pag.continuar
             continuar: true
+            // Un clic y sigue: abre la ficha y se pone solo por donde iba
             onAbrir: p => App.abrirFicha({ tmdbId: p.tmdbId, title: p.name, originalTitle: p.name, year: "",
-                                           poster: p.poster, rating: 0, type: p.type })
+                                           poster: p.poster, rating: 0, type: p.type, verYa: true })
+            onQuitar: p => { App.llamar("ocultar", { key: p.key }); App.aviso("Quitado de «Continuar viendo»") }
         }
         FilaCarteles {
             visible: pag.miLista.length > 0
@@ -179,6 +202,26 @@ Item {
             items: pag.recs
             onAbrir: t => App.abrirFicha(t)
         }
+        // Géneros (fuera en modo infantil: solo catálogos familiares)
+        ColumnLayout {
+            visible: App.st.prefs.tmdbKey && !App.kids
+            Layout.fillWidth: true
+            spacing: Tema.px(6)
+            Etiqueta { text: "Géneros"; estilo: "labelMedium"; secundario: true }
+            Flow {
+                Layout.fillWidth: true
+                spacing: Tema.px(8)
+                Repeater {
+                    model: pag.generos
+                    Chip {
+                        required property var modelData
+                        text: modelData[1]
+                        onClicked: pag.explorar = { genre: modelData[0], name: modelData[1] }
+                    }
+                }
+            }
+        }
+
         Repeater {
             model: pag.filas
             FilaCarteles {

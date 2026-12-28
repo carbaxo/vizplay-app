@@ -162,7 +162,7 @@ ColumnLayout {
                 spacing: Tema.px(6)
                 Etiqueta {
                     visible: tarjeta.modelData.pack
-                    text: "📦 Pack de temporada · al abrirlo eliges el capítulo"
+                    text: "📦 Temporada completa · se abre directamente tu capítulo"
                     color: Tema.warn; estilo: "labelSmall"; font.weight: Font.Bold
                 }
                 Etiqueta {
@@ -203,9 +203,9 @@ ColumnLayout {
                     Layout.fillWidth: true
                     spacing: Tema.px(8)
                     Boton {
-                        text: tarjeta.modelData.pack ? "Elegir capítulo" : "Ver"
-                        icono: tarjeta.modelData.pack ? "abrir" : "play"
-                        onClicked: tarjeta.modelData.pack ? f.abrirPack(tarjeta.modelData, 0) : f.preparar(tarjeta.modelData, false, 0)
+                        text: "Ver"
+                        icono: "play"
+                        onClicked: f.preparar(tarjeta.modelData, false, 0)
                     }
                     Boton {
                         text: "Descargar"; icono: "descargar"; tipo: "secundario"
@@ -226,34 +226,42 @@ ColumnLayout {
     }
 
     // --------------------------------------- Real-Debrid prepara el enlace
-    // prep = {descarga, msg, error, magnet, enRd, cancelado}
+    // prep = {descarga, msg, error, magnet, enRd}
     property var prep: null
-    property var capitulos: null
+    property var capitulos: null       // archivos entre los que elegir
+    property var elegirDe: null        // el enlace del que salen, y si es para descargar
 
-    function preparar(r, descarga, intento) {
+    // `fileId`: el archivo elegido a mano, cuando el enlace trae varios
+    function preparar(r, descarga, intento, fileId) {
         if (intento === 0) prep = { descarga: descarga, msg: descarga ? "Pidiendo el enlace a Real-Debrid…" : "Preparando el vídeo…",
                                     error: "", magnet: r.magnet, enRd: false }
-        App.llamar("rdStream", { magnet: r.magnet }, function (m) {
+        const c = construirCtx()
+        App.llamar("rdStream", { magnet: r.magnet, fileIdx: r.fileIdx, fileId: fileId || null, season: c.season, episode: c.episode,
+                                 type: c.type, tmdbId: c.tmdbId, result: r }, function (m) {
             if (!f.prep || f.prep.magnet !== r.magnet) return   // cancelado por el usuario
             const d = m.ok ? m.data : { error: m.error }
             if (d.url) {
                 f.prep = null
                 if (descarga) {
-                    App.llamar("dlAdd", { url: d.url, name: d.filename || f.titulo.title, magnet: r.magnet })
+                    App.llamar("dlAdd", { url: d.url, name: d.filename || f.titulo.title, magnet: r.magnet, fileId: fileId || null,
+                                          ctx: { tmdbId: c.tmdbId, type: c.type, season: c.season, episode: c.episode,
+                                                 name: c.name, poster: c.poster, subtitle: c.subtitle } })
                     App.aviso("⬇ Descarga en marcha: " + (d.filename || ""))
-                    App.irA(2)
+                    App.irA(App.pagDescargas)
                 } else {
-                    const c = f.construirCtx()
-                    c.url = d.url; c.engine = r.engine; c.quality = r.quality; c.lang = r.lang
+                    c.url = d.url
                     App.reproducir(c)
                 }
+            } else if (d.pick) {
+                f.prep = null
+                f.preguntar(r, d.pick, descarga)
             } else if (d.progress !== undefined && intento < 25) {
                 // No es que el archivo no exista: RD no lo tenía en caché y lo
                 // está bajando él. Y eso depende de las semillas del torrent.
                 f.prep = Object.assign({}, f.prep, { enRd: true,
-                    msg: "Real-Debrid no lo tenía en caché y lo está bajando a sus servidores: " + d.progress + "%. Cuando acabe, se verá al instante."
+                    msg: "Real-Debrid no lo tenía listo y lo está bajando a sus servidores: " + d.progress + "%. Cuando acabe, se verá al instante."
                          + (r.seeders === 0 ? "\n\n⚠️ Este enlace no declara semillas. Si nadie lo comparte, puede no avanzar: mejor prueba otro con semillas." : "") })
-                reintento.lanzar(function () { if (f.prep && f.prep.magnet === r.magnet) f.preparar(r, descarga, intento + 1) })
+                reintento.lanzar(function () { if (f.prep && f.prep.magnet === r.magnet) f.preparar(r, descarga, intento + 1, fileId) })
             } else if (d.progress !== undefined) {
                 f.prep = Object.assign({}, f.prep, { error: "Real-Debrid sigue bajándolo a sus servidores (" + d.progress + "%). No se pierde: sigue en tu cuenta y el progreso se ve en Descargas." })
             } else {
@@ -261,40 +269,14 @@ ColumnLayout {
             }
         })
     }
-
-    function abrirPack(r, intento) {
-        if (intento === 0) prep = { descarga: false, msg: "Abriendo el pack en Real-Debrid…", error: "", magnet: r.magnet, enRd: false }
-        App.llamar("rdPack", { magnet: r.magnet }, function (m) {
-            if (!f.prep || f.prep.magnet !== r.magnet) return
-            const d = m.ok ? m.data : { error: m.error }
-            if (d.files) { f.prep = null; f.capitulos = d.files }
-            else if (d.progress !== undefined && intento < 25) {
-                f.prep = Object.assign({}, f.prep, { enRd: true, msg: "Real-Debrid está bajando el pack a sus servidores: " + d.progress + "%.\nEsto solo pasa la primera vez; luego los capítulos salen al instante." })
-                reintento.lanzar(function () { if (f.prep && f.prep.magnet === r.magnet) f.abrirPack(r, intento + 1) })
-            } else if (d.progress !== undefined) {
-                f.prep = Object.assign({}, f.prep, { error: "Real-Debrid sigue con el pack (" + d.progress + "%). No se pierde: sigue en tu cuenta y puedes ver el progreso en Descargas." })
-            } else f.prep = Object.assign({}, f.prep, { error: d.error || "No se pudo abrir el pack." })
-        })
+    function preguntar(r, archivos, descarga) {
+        elegirDe = { r: r, descarga: descarga }
+        capitulos = archivos
     }
-
     function capitulo(file, descarga) {
+        const e = elegirDe
         capitulos = null
-        prep = { descarga: descarga, msg: "Preparando " + file.short + "…", error: "", magnet: "pack:" + file.link, enRd: false }
-        App.llamar("rdUnrestrict", { link: file.link }, function (m) {
-            if (!f.prep || f.prep.magnet !== "pack:" + file.link) return
-            const d = m.ok ? m.data : { error: m.error }
-            if (!d.url) { f.prep = Object.assign({}, f.prep, { error: d.error || "No se pudo preparar el capítulo." }); return }
-            f.prep = null
-            if (descarga) {
-                App.llamar("dlAdd", { url: d.url, name: d.filename || file.short })
-                App.aviso("⬇ Descarga en marcha: " + (d.filename || file.short))
-                App.irA(2)
-            } else {
-                const c = f.construirCtx()
-                c.url = d.url
-                App.reproducir(c)
-            }
-        })
+        preparar(e.r, descarga || e.descarga, 0, file.id)
     }
 
     Timer {
@@ -344,19 +326,19 @@ ColumnLayout {
             Boton {
                 visible: !!(f.prep && !f.prep.error && f.prep.enRd)
                 text: "Ver progreso"; tipo: "secundario"
-                onClicked: { f.prep = null; App.irA(2) }
+                onClicked: { f.prep = null; App.irA(App.pagDescargas) }
             }
         ]
     }
 
     Dialogo {
         id: ventanaCapitulos
-        titulo: "Elige el capítulo"
+        titulo: "¿Cuál es?"
         ancho: Tema.px(640)
         onClosed: f.capitulos = null
         Etiqueta {
             Layout.fillWidth: true
-            text: (f.capitulos ? f.capitulos.length : 0) + " capítulos en el pack. Ya están todos en tu Real-Debrid: cualquiera se ve al instante."
+            text: "Este enlace trae " + (f.capitulos ? f.capitulos.length : 0) + " vídeos y por el nombre no se sabe cuál es el tuyo. Elige uno."
             secundario: true; estilo: "labelSmall"
         }
         ListView {

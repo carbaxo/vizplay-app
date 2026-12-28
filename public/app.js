@@ -1913,7 +1913,7 @@ function renderContinueRow () {
   if (!el) return
   const items = continueList()
   const html = items.length
-    ? '<div class="catalog-row"><h3 class="catalog-head">Seguir viendo</h3><div class="poster-row">' + items.map(({ prog: p, season, episode, isNext }) => {
+    ? '<div class="catalog-row"><h3 class="catalog-head">Continuar viendo</h3><div class="poster-row">' + items.map(({ prog: p, season, episode, isNext }) => {
       const pct = !isNext && p.duration ? Math.min(100, Math.round(p.position / p.duration * 100)) : 0
       const left = pct ? Math.max(1, Math.round((p.duration - p.position) / 60)) : 0
       const sub = [season > 0 ? `T${season} E${episode}` : '', isNext ? 'Siguiente' : left ? `Quedan ${left} min` : ''].filter(Boolean).join(' · ')

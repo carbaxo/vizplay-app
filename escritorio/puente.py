@@ -91,6 +91,8 @@ class Puente(QObject):
                      "kids": sync.kids()},
             "favorites": sync.favorites,
             "progress": watch_store.lista,
+            "continuar": watch_store.continue_watching(),
+            "vistos": watch_store.titulos()[:60],
             "downloads": downloads.lista(),
             "downloadsFolder": downloads.folder_label(),
             "freeSpace": S.human_size(downloads.free_space()),
@@ -199,6 +201,7 @@ class Puente(QObject):
 
     def cerrar(self) -> None:
         downloads.pause_all()
+        sync.vaciar()   # por dónde se iba, antes de irse
         self._pool.shutdown(wait=False, cancel_futures=True)
 
     # ============================================= pedidos (en hilo)
@@ -237,6 +240,8 @@ class Puente(QObject):
         }
         out = {k: f.result() for k, f in futs.items() if k != "detail"}
         out["detail"] = futs["detail"].result()
+        if tipo == "series":
+            watch_store.recordar_emitidos(tid, out["detail"].get("aired") or {})
         return out
 
     def _p_episodes(self, a, _):
@@ -251,10 +256,15 @@ class Puente(QObject):
 
     # ---- Real-Debrid
     def _p_rdStream(self, a, _):
-        return realdebrid.stream_magnet(a["magnet"])
+        d = realdebrid.stream_magnet(a["magnet"], a.get("fileIdx"), a.get("season"), a.get("episode"), a.get("fileId"))
+        if d.get("url") and a.get("tmdbId") and a.get("result"):
+            fuentes.recordar(a.get("type", "movie"), int(a["tmdbId"]), a["result"])
+        return d
 
-    def _p_rdPack(self, a, _):
-        return realdebrid.pack_files(a["magnet"])
+    def _p_ver(self, a, parcial):
+        """El botón grande: busca y pone el mejor enlace que esté listo."""
+        return fuentes.ver(a.get("title", ""), a.get("type", "movie"), int(a["tmdbId"]), a.get("imdb"),
+                           a.get("season"), a.get("episode"), lambda t: parcial({"estado": t}))
 
     def _p_rdUnrestrict(self, a, _):
         return realdebrid.unrestrict(a["link"])
@@ -316,7 +326,8 @@ class Puente(QObject):
 
     # ---- descargas
     def _p_dlAdd(self, a, _):
-        return {"id": downloads.add(a["url"], a.get("name") or "video", a.get("magnet", ""))}
+        return {"id": downloads.add(a["url"], a.get("name") or "video", a.get("magnet", ""),
+                                    a.get("fileId"), a.get("ctx"))}
 
     def _p_dlPause(self, a, _):
         downloads.pause(a["id"])
@@ -374,11 +385,17 @@ class Puente(QObject):
     def _p_progress(self, a, _):
         watch_store.record(int(a.get("tmdbId") or 0), a.get("type", "movie"), a.get("season"), a.get("episode"),
                            a.get("name", ""), a.get("poster"), float(a.get("position") or 0),
-                           float(a.get("duration") or 0))
+                           float(a.get("duration") or 0), bool(a.get("ya")))
+
+    def _p_marcar(self, a, _):
+        watch_store.marcar(int(a["tmdbId"]), a.get("type", "movie"), a.get("season"), a.get("episode"),
+                           a.get("name", ""), a.get("poster"), bool(a.get("visto")))
+
+    def _p_ocultar(self, a, _):
+        watch_store.ocultar(a["key"])
 
     def _p_nextEpisode(self, a, _):
-        return fuentes.next_episode(int(a["tmdbId"]), int(a["season"]), int(a["episode"]),
-                                    a.get("engine", ""), a.get("quality", ""), a.get("lang"))
+        return fuentes.next_episode(int(a["tmdbId"]), a.get("title", ""), int(a["season"]), int(a["episode"]))
 
     def _p_extraTest(self, a, _):
         return {"msg": motores.extra_test(a.get("url"))}

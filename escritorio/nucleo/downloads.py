@@ -161,9 +161,10 @@ def free_space() -> int:
         return 0
 
 
-def add(url: str, name: str, magnet: str = "") -> str:
+def add(url: str, name: str, magnet: str = "", file_id: int | None = None, ctx: dict | None = None) -> str:
     """Encola una descarga. El magnet es opcional pero muy recomendable: es lo
-    que permite pedirle a Real-Debrid un enlace nuevo si el actual caduca."""
+    que permite pedirle a Real-Debrid un enlace nuevo si el actual caduca. `ctx` es
+    de qué título y capítulo es, para que verla descargada también cuente como visto."""
     carpeta = prefs.download_dir()
     try:
         carpeta.mkdir(parents=True, exist_ok=True)
@@ -176,7 +177,7 @@ def add(url: str, name: str, magnet: str = "") -> str:
     destino = _unique(carpeta, fname)
     jid = str(uuid.uuid4())
     with _lock:
-        _jobs.insert(0, {"id": jid, "name": name or fname, "file": str(destino), "url": url, "magnet": magnet,
+        _jobs.insert(0, {"id": jid, "name": name or fname, "file": str(destino), "url": url, "magnet": magnet, "fileId": file_id, "ctx": ctx,
                          "bytes": 0, "total": 0, "state": QUEUED, "error": "", "speed": 0})
     _save(force=True)
     _avisar()
@@ -260,11 +261,14 @@ def _http_reason(code: int) -> str:
     return f"El servidor respondió {code}."
 
 
-def _fresh_url(magnet: str) -> str | None:
+def _fresh_url(j: dict) -> str | None:
+    """El enlace nuevo tiene que ser del MISMO archivo: en un pack, el del capítulo."""
+    magnet, c = j.get("magnet"), j.get("ctx") or {}
     if not magnet:
         return None
     for _ in range(8):   # RD puede tardar si tiene que re-preparar el torrent
-        r = realdebrid.stream_magnet(magnet)
+        r = realdebrid.stream_magnet(magnet, season=c.get("season"), episode=c.get("episode"),
+                                     file_id=j.get("fileId"))
         if r.get("url"):
             return r["url"]
         if "progress" not in r:
@@ -312,7 +316,7 @@ def _descargar(jid: str) -> None:
                 if not renewed and j.get("magnet"):
                     renewed = True
                     _edit(jid, state=RUNNING, error="Renovando el enlace en Real-Debrid…")
-                    fresh = _fresh_url(j["magnet"])
+                    fresh = _fresh_url(j)
                     if fresh and fresh != url:
                         url = fresh
                         _edit(jid, url=fresh, error="")

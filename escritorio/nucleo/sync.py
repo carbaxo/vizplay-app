@@ -217,6 +217,7 @@ def sign_out() -> None:
     profiles.clear()
     favorites.clear()
     active_profile, _doc = None, {}
+    watch_store.cerrar_perfil()
     _guardar_sesion()
     # El token de RD es de la CUENTA, no del aparato: si se quedara, la
     # siguiente cuenta que entrara en este PC heredaría el Real-Debrid.
@@ -307,8 +308,9 @@ def _doc_url() -> str:
     return f"{_DOCS}/users/{uid}"
 
 
-def _patch(cambios: list[tuple[list[str], object]]) -> None:
-    """Escribe SOLO esas rutas (merge). Siempre añade updatedAt, como Android."""
+def _patch(cambios: list[tuple[list[str], object]], si_no_cambia: str | None = None) -> bool:
+    """Escribe SOLO esas rutas (merge). Siempre añade updatedAt, como Android. Con
+    `si_no_cambia` (updateTime de lo leído), False si otro ha escrito entretanto."""
     cambios = list(cambios) + [(["updatedAt"], watch_store.iso())]
     campos: dict = {}
     for ruta, valor in cambios:
@@ -317,12 +319,17 @@ def _patch(cambios: list[tuple[list[str], object]]) -> None:
             nodo = nodo.setdefault(s, {})
         nodo[ruta[-1]] = valor
     params = [("updateMask.fieldPaths", _campo(r)) for r, _ in cambios]
+    if si_no_cambia:
+        params.append(("currentDocument.updateTime", si_no_cambia))
     try:
         r = sesion.patch(_doc_url(), params=params, timeout=(10, 20),
                          headers={"Authorization": f"Bearer {_token()}"},
                          json={"fields": {k: _enc(v) for k, v in campos.items()}})
     except requests.RequestException as e:
         raise ErrorSync("Sin conexión con Firestore.") from e
+    if si_no_cambia and r.status_code in (400, 409, 412) and any(
+            x in r.text for x in ("FAILED_PRECONDITION", "ABORTED")):
+        return False
     if not r.ok:
         raise ErrorSync(f"Firestore respondió {r.status_code}.")
     # La copia local, al día: si no, cambiar de perfil después leería datos viejos
@@ -334,6 +341,7 @@ def _patch(cambios: list[tuple[list[str], object]]) -> None:
                     nodo[s] = {}
                 nodo = nodo[s]
             nodo[ruta[-1]] = valor
+    return True
 
 
 def _patch_async(cambios) -> None:
@@ -416,7 +424,7 @@ def select_profile(pid: str) -> None:
             "rating": float(f.get("rating") or 0), "originalTitle": str(f.get("title") or ""),
         })
     favorites[:] = out
-    watch_store.load_from_maps(state.get("progress") or [])
+    watch_store.abrir_perfil(uid or "", pid, state.get("progress") or [])
     # El idioma del perfil (settings.language) manda en el orden local
     cloud = lang.from_tmdb(((state.get("settings") or {}).get("language")))
     if cloud:
@@ -510,18 +518,76 @@ def toggle_favorite(t: dict) -> str | None:
                              "type": t.get("type", "movie"), "rating": float(t.get("rating") or 0),
                              "originalTitle": t.get("originalTitle") or t.get("title", "")})
     _avisar()
-    arr = [{"id": f["id"], "title": f["title"], "year": f["year"], "poster": f["poster"],
-            "type": f["type"], "rating": f["rating"], "addedAt": watch_store.iso()} for f in favorites]
+    fav = next((f for f in favorites if f["id"] == fid), None)
+
+    def cambio(st: dict) -> list:
+        """Solo ESTE título, sobre lo que haya ahora en la nube: así no se borra lo
+        que se haya añadido entretanto desde el móvil."""
+        resto = [f for f in st.get("favorites") or [] if f.get("id") != fid]
+        return ([{"id": fav["id"], "title": fav["title"], "year": fav["year"], "poster": fav["poster"],
+                  "type": fav["type"], "rating": fav["rating"], "addedAt": watch_store.iso()}] if fav else []) + resto
     try:
-        _patch([(["states", active_profile["id"], "favorites"], arr)])
+        _editar(active_profile["id"], "favorites", cambio)
     except ErrorSync as e:
         return str(e)
     return None
 
 
-def save_progress_cloud(progress: list[dict]) -> None:
-    if signed_in() and active_profile:
-        _patch_async([(["states", active_profile["id"], "progress"], progress)])
+def _editar(pid: str, campo: str, cambio: Callable[[dict], object]) -> None:
+    """Lee el estado del perfil, cambia un campo y lo escribe solo si nadie ha tocado
+    el documento entretanto; si lo han tocado, se repite."""
+    for _ in range(4):
+        try:
+            r = sesion.get(_doc_url(), headers={"Authorization": f"Bearer {_token()}"}, timeout=(10, 20))
+        except requests.RequestException as e:
+            raise ErrorSync("Sin conexión con Firestore.") from e
+        if r.status_code not in (200, 404):
+            raise ErrorSync(f"Firestore respondió {r.status_code}.")
+        d = r.json() if r.ok else {}
+        states = _dec((d.get("fields") or {}).get("states") or {}) or {}
+        if _patch([(["states", pid, campo], cambio(states.get(pid) or {}))], d.get("updateTime")):
+            return
+    raise ErrorSync("La cuenta está muy ocupada; se volverá a intentar.")
+
+
+# Lo visto pendiente de subir, por perfil. Mientras se reproduce se guarda cada 10 s
+# en el PC, pero a la nube se sube agrupado.
+_pendiente: dict[tuple[str, str], list[dict]] = {}
+_reloj: threading.Timer | None = None
+
+
+def save_progress_cloud(entradas: list[dict], ya: bool = True) -> None:
+    global _reloj
+    if not (signed_in() and active_profile):
+        return
+    with _lock:
+        k = (uid or "", active_profile["id"])
+        _pendiente[k] = watch_store.unir(entradas, _pendiente.get(k, []))
+        if _reloj:
+            if not ya:
+                return
+            _reloj.cancel()
+        _reloj = threading.Timer(0.5 if ya else 30, vaciar)
+        _reloj.daemon = True
+        _reloj.start()
+
+
+def vaciar() -> None:
+    """Sube lo pendiente. Si falla no se pierde: está en el PC, y se junta con la
+    nube la próxima vez."""
+    global _reloj, last_error
+    with _lock:
+        _reloj = None
+        lote = dict(_pendiente)
+        _pendiente.clear()
+    for (u, pid), entradas in lote.items():
+        if u != uid:
+            continue
+        try:
+            _editar(pid, "progress", lambda st, e=entradas: watch_store.a_nube(
+                watch_store.unir(e, watch_store.parse(st.get("progress")))))
+        except ErrorSync as err:
+            last_error = str(err)
 
 
 def save_account_rd_token(tok: str) -> None:

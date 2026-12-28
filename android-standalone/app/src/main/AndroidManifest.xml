@@ -5,9 +5,9 @@
     <!--
       Modo Real-Debrid: la app no torrentea nada. Solo necesita red (buscar en
       TMDB/Torrentio y hablar con la API de Real-Debrid) y notificaciones para el
-      progreso de las descargas. Sin WAKE_LOCK y sin nada corriendo en reposo: el
-      único servicio en primer plano es el de una descarga EN CURSO, y desaparece
-      en cuanto acaba o se pausa.
+      progreso de las descargas. Sin nada corriendo en reposo: los
+      servicios en primer plano son el de una descarga EN CURSO y el de lo que se
+      está emitiendo a la tele, y desaparecen en cuanto acaban.
     -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />

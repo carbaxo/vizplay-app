@@ -13,6 +13,7 @@ from __future__ import annotations
 import faulthandler
 import sys
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 
@@ -44,10 +45,11 @@ def main() -> int:
     ventana.setHeight(880)
 
     pasos: list[tuple[str, callable]] = [
-        ("01-descubrir", lambda: None),
+        ("01-inicio", lambda: None),
         ("02-buscar", lambda: ventana.setProperty("pagina", 1)),
-        ("03-descargas", lambda: ventana.setProperty("pagina", 2)),
-        ("04-ajustes", lambda: ventana.setProperty("pagina", 3)),
+        ("03-biblioteca", lambda: ventana.setProperty("pagina", 2)),
+        ("03b-descargas", lambda: ventana.setProperty("pagina", 3)),
+        ("04-ajustes", lambda: ventana.setProperty("pagina", 4)),
     ]
     if demo and not ficha:
         ficha = "movie:155"
@@ -103,7 +105,7 @@ def _modo_demo() -> None:
     """TMDB de mentira: unos pocos títulos reales (con sus IMDb id de verdad,
     para que los buscadores devuelvan enlaces reales) y sus carátulas del CDN
     público de TMDB, que no pide clave."""
-    from .nucleo import tmdb
+    from .nucleo import tmdb, watch_store
     img = "https://image.tmdb.org/t/p/w342"
     pelis = [
         tmdb.Title(155, "El caballero oscuro", "The Dark Knight", "2008", img + "/qJ2tW6WMUDux911r6m7haRef0WH.jpg", 8.5, "movie"),
@@ -139,7 +141,8 @@ def _modo_demo() -> None:
                     "poster": img + "/ggFHVNu6YYI5L9pCfOacjizRGt.jpg", "rating": 8.9,
                     "genres": ["Drama", "Crimen"], "runtime": 0,
                     "seasons": [{"season": n, "name": f"Temporada {n}", "episodes": e}
-                                for n, e in [(1, 7), (2, 13), (3, 13), (4, 13), (5, 16)]]}
+                                for n, e in [(1, 7), (2, 13), (3, 13), (4, 13), (5, 16)]],
+                    "aired": {1: 7, 2: 13, 3: 13, 4: 13, 5: 16}}
         t = next(p for p in pelis if p.tmdbId == int(i))
         return {"tmdbId": t.tmdbId, "type": "movie", "title": t.title, "originalTitle": t.originalTitle,
                 "year": t.year, "overview": "Batman se enfrenta al Joker, un criminal que siembra el caos en Gotham "
@@ -148,6 +151,17 @@ def _modo_demo() -> None:
                 "poster": t.poster, "rating": t.rating, "genres": ["Drama", "Acción", "Crimen"], "runtime": 152,
                 "seasons": []}
     tmdb.detail = detalle
+    # Algo a medias, algo visto y una serie por la mitad
+    portada = detalle("movie", 155)
+    pelis[0] = replace(pelis[0], backdrop=portada["backdrop"], overview=portada["overview"])
+    serie = detalle("series", 1396)
+    watch_store.init = lambda: watch_store.lista.__setitem__(slice(None), watch_store.parse([
+        {"key": f"movie:{p.tmdbId}", "tmdbId": p.tmdbId, "name": p.title, "poster": p.poster, "position": pos,
+         "duration": 7200, "watched": pos > 6500, "updatedAt": f"2025-01-0{9 - n}"}
+        for n, (p, pos) in enumerate([(pelis[2], 2500), (pelis[4], 5400), (pelis[3], 7100)])] + [
+        {"key": f"series:1396:1:{e}", "titleId": "series:1396", "tmdbId": 1396, "season": 1, "episode": e,
+         "name": serie["title"], "poster": serie["poster"], "position": 2800, "duration": 2820, "watched": True,
+         "updatedAt": f"2025-01-08T0{e}"} for e in (1, 2)]))
     tmdb.episodes = lambda i, s: [
         {"episode": n, "name": nombre, "overview": "Walter White empieza una nueva vida al margen de la ley.",
          "still": None, "runtime": 47, "airDate": ""}

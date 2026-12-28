@@ -290,8 +290,8 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "VLC maneja mejor los MKV con audio DTS o TrueHD; el de la app guarda " +
-                            "el «continuar viendo» y pasa al siguiente episodio.",
+                        "VLC maneja mejor los MKV con audio DTS o TrueHD; el de la app pasa " +
+                            "solo al siguiente episodio.",
                         style = MaterialTheme.typography.bodySmall, color = Muted
                     )
                     Button(

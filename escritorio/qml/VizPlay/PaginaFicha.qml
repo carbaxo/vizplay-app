@@ -7,9 +7,9 @@ import QtQuick.Layouts
 // y los enlaces, que así se ven de entrada. Detrás, el fondo del título
 // difuminado.
 //
-// En películas los enlaces salen SOLOS al abrir (como Stremio). En series no se
-// despliega nada solo: la temporada se ve entera y los enlaces salen al pulsar
-// el episodio que quieras.
+// Lo primero es el botón grande de «Ver» (o «Seguir viendo T1 E3»), que elige el
+// enlace solo. Para quien quiera escoger, los enlaces de una película salen debajo y
+// los de un capítulo con su botón «Enlaces».
 Item {
     id: ficha
     objectName: "ficha"
@@ -30,6 +30,7 @@ Item {
     property int ctxT: -1
     property int ctxE: -1
     property string nombreEp: ""
+    property int carga: 0
     property int busqueda: 0           // para descartar respuestas de búsquedas viejas
 
     readonly property bool serie: !!titulo && titulo.type === "series"
@@ -41,11 +42,13 @@ Item {
     function cargar() {
         if (!titulo || !titulo.tmdbId) return
         busqueda++
+        cancelarVer()
+        errorVer = ""
+        const n = ++carga
         detalle = null; imdb = ""; imdbListo = false; trailer = ""; estado = "Cargando…"
         episodios = []; temporada = -1; abierto = -1; fuentes = []; buscando = false; etiqueta = ""
-        const pedido = titulo
         App.llamar("detail", { type: titulo.type, tmdbId: titulo.tmdbId }, function (m) {
-            if (pedido !== ficha.titulo) return
+            if (n !== ficha.carga) return
             if (!m.ok) { ficha.estado = m.error; return }
             ficha.detalle = m.data.detail
             ficha.imdb = m.data.imdb || ""
@@ -59,6 +62,7 @@ Item {
                     if (p.tmdbId === ficha.titulo.tmdbId && p.season) { t = p.season; break }
                 ficha.temporada = t
             } else if (!ficha.serie) ficha.buscar(ficha.d.title, null, null)
+            if (ficha.titulo.verYa) ficha.ver(ficha.toca.s, ficha.toca.e, "")
         })
     }
     onTemporadaChanged: {
@@ -89,14 +93,76 @@ Item {
     }
 
     // Contexto para el reproductor: marcar visto, reanudar y el siguiente episodio
-    function ctx() {
-        const s = ctxT > 0 ? ctxT : null, e = ctxE > 0 ? ctxE : null
-        const key = serie && s !== null ? "series:" + titulo.tmdbId + ":" + s + ":" + (e || 1) : "movie:" + titulo.tmdbId
-        const p = App.progresoDe(key)
-        return { tmdbId: titulo.tmdbId, type: titulo.type, season: s, episode: e,
-                 name: d.title || titulo.title, poster: d.poster || titulo.poster,
-                 resume: p && !p.watched ? p.position : 0, query: d.originalTitle || titulo.title,
-                 subtitle: s !== null ? "T" + s + " · E" + e + (nombreEp ? " · " + nombreEp : "") : "" }
+    function ctxDe(s, e, nombre) {
+        const serieEp = serie && s > 0
+        return { tmdbId: titulo.tmdbId, type: titulo.type, season: serieEp ? s : null, episode: serieEp ? e : null,
+                 name: d.title || titulo.title, poster: d.poster || titulo.poster || null,
+                 resume: App.reanudar(App.clave(titulo.tmdbId, titulo.type, s, e)),
+                 subtitle: serieEp ? "T" + s + " · E" + e + (nombre ? " · " + nombre : "") : "" }
+    }
+    function ctx() { return ctxDe(ctxT, ctxE, nombreEp) }
+
+    // Lo que toca ver al darle al botón grande: {s, e, texto, avance}
+    readonly property var toca: {
+        if (!titulo || !titulo.tmdbId) return { s: -1, e: -1, texto: "Ver", avance: 0 }
+        const avance = p => App.aMedias(p) && p.duration > 0 ? p.position / p.duration : 0
+        if (!serie) {
+            const p = App.progresoDe("movie:" + titulo.tmdbId)
+            return { s: -1, e: -1, avance: avance(p),
+                     texto: App.aMedias(p) ? "Seguir viendo" : p && p.watched ? "Ver otra vez" : "Ver" }
+        }
+        const emitidos = detalle && detalle.aired ? detalle.aired : {}
+        const temporadas = Object.keys(emitidos).map(Number).filter(n => emitidos[n] > 0).sort((a, b) => a - b)
+        const ult = (App.st.progress || []).find(p => p.tmdbId === titulo.tmdbId && p.season && (p.watched || App.aMedias(p)))
+        if (ult && App.aMedias(ult))
+            return { s: ult.season, e: ult.episode, texto: "Seguir viendo T" + ult.season + " E" + ult.episode, avance: avance(ult) }
+        let s = ult ? ult.season : (temporadas[0] || 1), e = ult ? ult.episode : 0
+        for (;;) {
+            if (e < (emitidos[s] || 0)) e++
+            else {
+                const sig = temporadas.find(n => n > s)
+                if (!sig) break
+                s = sig; e = 1
+            }
+            if (!App.vistoEpisodio(titulo.tmdbId, s, e)) return { s: s, e: e, texto: "Ver T" + s + " E" + e, avance: 0 }
+        }
+        const t0 = temporadas[0] || 1
+        return { s: t0, e: 1, texto: ult ? "Ver desde el principio" : "Ver T" + t0 + " E1", avance: 0 }
+    }
+
+    // Darle a Ver y que se vea: busca y prueba los mejores enlaces por dentro
+    property string viendo: ""         // lo que está haciendo ("" = nada)
+    property string errorVer: ""
+    property int intentoVer: 0
+    property var ctxVer: ({})
+    function ver(s, e, nombre) {
+        errorVer = ""
+        viendo = "Buscando…"
+        const n = ++intentoVer
+        ctxVer = ctxDe(s, e, nombre)
+        App.llamar("ver", { title: d.title || titulo.title, type: titulo.type, tmdbId: titulo.tmdbId, imdb: imdb || null,
+                            season: ctxVer.season, episode: ctxVer.episode }, function (m) {
+            if (n !== ficha.intentoVer) return            // cancelado
+            if (m.ok && !m.fin) { ficha.viendo = m.data.estado; return }
+            ficha.viendo = ""
+            const r = m.ok ? m.data : { error: m.error }
+            if (r.url) App.reproducir(Object.assign({}, ficha.ctxVer, { url: r.url }))
+            else if (r.pick) directo.preguntar(r.result, r.pick, false)
+            else ficha.errorVer = r.error || "No se pudo preparar el vídeo."
+        })
+    }
+    function cancelarVer() { intentoVer++; viendo = "" }
+    function marcar(s, e, visto) {
+        const c = ctxDe(s, e, "")
+        App.llamar("marcar", { tmdbId: c.tmdbId, type: c.type, season: c.season, episode: c.episode,
+                               name: c.name, poster: c.poster, visto: visto })
+    }
+    function enlacesDe(ep) {
+        if (abierto === ep.episode) { abierto = -1; return }
+        abierto = ep.episode
+        nombreEp = ep.name
+        estado = ""
+        buscar(d.title + " · T" + temporada + "E" + ep.episode + " · " + ep.name, temporada, ep.episode)
     }
 
     // ----------------------------------------------------------- fondo
@@ -109,7 +175,7 @@ Item {
         radio: 0
         anchoFuente: 1280
         opacity: 0.35
-        visible: lista
+        hueco: false
     }
     Rectangle {
         anchors.fill: parent
@@ -155,7 +221,7 @@ Item {
             Boton {
                 visible: ficha.trailer !== ""
                 Layout.fillWidth: true
-                text: "Tráiler"; icono: "play"; tipo: "acento"
+                text: "Tráiler"; icono: "play"; tipo: "secundario"
                 onClicked: backend.abrirUrl("https://www.youtube.com/watch?v=" + ficha.trailer)
             }
             Boton {
@@ -204,6 +270,54 @@ Item {
                 estilo: "bodyMedium"
                 lineHeight: 1.2
             }
+            // ----------------------------- el botón grande
+            Flow {
+                visible: ficha.detalle !== null
+                Layout.fillWidth: true
+                Layout.topMargin: Tema.px(6)
+                spacing: Tema.px(10)
+                Boton {
+                    id: botonVer
+                    text: ficha.viendo !== "" ? ficha.viendo : ficha.toca.texto
+                    icono: "play"
+                    tipo: "acento"
+                    cargando: ficha.viendo !== ""
+                    enabled: App.rd && !cargando
+                    topPadding: Tema.px(14); bottomPadding: Tema.px(14)
+                    leftPadding: Tema.px(28)
+                    onClicked: ficha.ver(ficha.toca.s, ficha.toca.e, "")
+                    onVisibleChanged: if (visible) forceActiveFocus()
+                    Barra {
+                        visible: ficha.toca.avance > 0
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                        valor: ficha.toca.avance
+                        radius: 0
+                    }
+                }
+                Boton {
+                    visible: ficha.viendo !== ""
+                    text: "Cancelar"; tipo: "texto"
+                    topPadding: Tema.px(14); bottomPadding: Tema.px(14)
+                    onClicked: ficha.cancelarVer()
+                }
+                Boton {
+                    readonly property bool visto: App.vistoTitulo(ficha.titulo)
+                    visible: !ficha.serie
+                    text: visto ? "Vista" : "Marcar como vista"
+                    icono: visto ? "ok" : "ver"; tipo: "secundario"
+                    topPadding: Tema.px(14); bottomPadding: Tema.px(14)
+                    onClicked: ficha.marcar(-1, -1, !visto)
+                }
+            }
+            Etiqueta {
+                visible: text !== ""
+                Layout.fillWidth: true
+                text: !App.rd ? "Conecta Real-Debrid en Ajustes para poder ver." : ficha.errorVer
+                color: Tema.warn; estilo: "bodySmall"
+            }
+            // Solo pone los diálogos del botón grande (elegir archivo, espera…)
+            Fuentes { id: directo; visible: false; titulo: ficha.d; construirCtx: () => Object.assign({}, ficha.ctxVer) }
+
             Etiqueta { visible: ficha.estado !== ""; text: ficha.estado; secundario: true; estilo: "bodySmall" }
 
             // ----------------------------- película
@@ -250,7 +364,7 @@ Item {
             }
             Etiqueta {
                 visible: ficha.serie && ficha.episodios.length > 0
-                text: "Pulsa un episodio para ver sus enlaces."
+                text: "Pulsa un episodio para verlo. Con «Enlaces» eliges tú la fuente."
                 secundario: true; estilo: "labelSmall"
             }
             Repeater {
@@ -270,14 +384,8 @@ Item {
                         hoverEnabled: true
                         padding: Tema.px(10)
                         Keys.onReturnPressed: clicked()
-                        onClicked: {
-                            if (ep.abierto) { ficha.abierto = -1; return }
-                            ficha.abierto = ep.modelData.episode
-                            ficha.nombreEp = ep.modelData.name
-                            ficha.estado = ""
-                            ficha.buscar(ficha.d.title + " · T" + ficha.temporada + "E" + ep.modelData.episode + " · " + ep.modelData.name,
-                                         ficha.temporada, ep.modelData.episode)
-                        }
+                        enabled: App.rd || !ep.abierto
+                        onClicked: App.rd ? ficha.ver(ficha.temporada, ep.modelData.episode, ep.modelData.name) : ficha.enlacesDe(ep.modelData)
                         background: Rectangle {
                             radius: Tema.radioTarjeta
                             color: filaEp.hovered ? Tema.surface2 : Tema.surface1
@@ -292,7 +400,7 @@ Item {
                                 source: ep.modelData.still || ""
                                 anchoFuente: 300
                                 Barra {
-                                    visible: ep.prog !== null && !ep.visto && ep.prog.duration > 0
+                                    visible: App.aMedias(ep.prog) && ep.prog.duration > 0
                                     anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
                                     valor: ep.prog ? ep.prog.position / Math.max(1, ep.prog.duration) : 0
                                     radius: 0
@@ -318,7 +426,18 @@ Item {
                                     maximumLineCount: 2
                                 }
                             }
-                            Icono { nombre: ep.abierto ? "arriba" : "abajo"; tam: Tema.px(14); color: Tema.muted }
+                            Boton {
+                                compacto: true; tipo: "texto"
+                                icono: ep.visto ? "ok" : "ver"
+                                text: ep.visto ? "Visto" : "Marcar visto"
+                                onClicked: ficha.marcar(ficha.temporada, ep.modelData.episode, !ep.visto)
+                            }
+                            Boton {
+                                compacto: true; tipo: "secundario"
+                                icono: ep.abierto ? "arriba" : "abajo"
+                                text: "Enlaces"
+                                onClicked: ficha.enlacesDe(ep.modelData)
+                            }
                         }
                     }
                     // Enlaces JUSTO debajo del episodio elegido

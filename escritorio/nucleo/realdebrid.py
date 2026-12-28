@@ -16,12 +16,11 @@ from typing import Callable
 
 import requests
 
-from . import almacen
+from . import almacen, packs
 from . import search as S
 from .red import sesion
 
 API = "https://api.real-debrid.com/rest/1.0"
-_VIDEO = re.compile(r"\.(mp4|mkv|avi|m4v|webm|mov|wmv|mpg|mpeg|ts)$", re.I)
 _BAD = ("magnet_error", "error", "virus", "dead")
 
 token: str = ""
@@ -206,97 +205,158 @@ def disconnect() -> None:
 
 
 # --------------------------------------------------------------- streaming
-def _select_video_files(tid: str, inf: dict) -> None:
-    """Marca los vídeos del torrent; sin selectFiles se queda parado para siempre."""
-    vids = [str(f.get("id")) for f in inf.get("files") or [] if _VIDEO.search(str(f.get("path", "")))]
-    _raw("POST", f"/torrents/selectFiles/{tid}", {"files": ",".join(vids) if vids else "all"})
+COMPRIMIDO = "Este enlace viene comprimido (.rar o .zip) y no se puede ver directamente. Prueba otro."
+SIN_VIDEO = "Este enlace no trae ningún vídeo."
 
 
-def _torrent_for(magnet: str) -> str:
-    tid = _torrent_id_by_magnet.get(magnet)
+def _archivos(inf: dict) -> list[dict]:
+    return [{"id": int(f.get("id") or 0), "path": str(f.get("path") or ""), "bytes": int(f.get("bytes") or 0),
+             "selected": int(f.get("selected") or 0) == 1} for f in inf.get("files") or []]
+
+
+def _select_video_files(tid: str, inf: dict, solo: int | None = None) -> None:
+    """Marca los vídeos del torrent (o solo uno); sin esto se queda parado para siempre."""
+    files = _archivos(inf)
+    vids = packs.videos(files)
+    if not vids:
+        try:
+            _raw("DELETE", f"/torrents/delete/{tid}")
+        except ErrorRD:
+            pass
+        raise ErrorRD(COMPRIMIDO if any(packs.es_comprimido(f["path"]) for f in files) else SIN_VIDEO)
+    _raw("POST", f"/torrents/selectFiles/{tid}",
+         {"files": str(solo) if solo else ",".join(str(f["id"]) for f in vids)})
+
+
+def _hash(magnet: str) -> str:
+    m = re.search(r"btih:([a-z0-9]+)", magnet, re.I)
+    return m.group(1).lower() if m else magnet
+
+
+def _torrent_for(magnet: str, clave: str, nuevo: bool = False) -> tuple[str, bool]:
+    """(id del torrent en la cuenta, ¿lo acabo de añadir yo?). Si ya estaba, se
+    aprovecha, salvo que se pida uno `nuevo`."""
+    tid = _torrent_id_by_magnet.get(clave)
     if tid:
-        return tid
-    tid = str(_raw("POST", "/torrents/addMagnet", {"magnet": magnet}).get("id", ""))
-    if tid:
-        _torrent_id_by_magnet[magnet] = tid
-    return tid
+        return tid, False
+    if not nuevo:
+        try:
+            iguales = [t for t in _raw("GET", "/torrents?limit=100") or []
+                       if str(t.get("hash") or "").lower() == clave and t.get("status") not in _BAD]
+            tid = next((t["id"] for t in iguales if t.get("status") == "downloaded"),
+                       iguales[0]["id"] if iguales else "")
+        except ErrorRD:
+            tid = ""
+    mio = not tid
+    if not tid:
+        tid = str(_raw("POST", "/torrents/addMagnet", {"magnet": magnet}).get("id", ""))
+    if not tid:
+        raise ErrorRD("Real-Debrid no aceptó el enlace.")
+    _torrent_id_by_magnet[clave] = tid
+    return tid, mio
 
 
-def _wait_downloaded(tid: str, tries: int = 12) -> dict:
+def _wait_downloaded(tid: str, tries: int = 12, solo: int | None = None) -> dict:
     inf = _raw("GET", f"/torrents/info/{tid}")
     selected = False
-    if inf.get("status") == "waiting_files_selection":
-        _select_video_files(tid, inf)
-        selected = True
-    for _ in range(tries):
-        inf = _raw("GET", f"/torrents/info/{tid}")
+    for n in range(tries):
         st = inf.get("status")
         if st == "downloaded":
             break
-        # Puede llegar aquí en magnet_conversion/queued antes de pedir selección
-        if st == "waiting_files_selection" and not selected:
-            _select_video_files(tid, inf)
-            selected = True
         if st in _BAD:
             raise ErrorRD(f"Real-Debrid no pudo con el torrent: {status_es(st)}.")
-        time.sleep(1.5)
+        # Puede pasar antes por magnet_conversion/queued
+        if st == "waiting_files_selection" and not selected:
+            _select_video_files(tid, inf, solo)
+            selected = True
+        else:
+            time.sleep(0.7 if n < 4 else 1.5)
+        inf = _raw("GET", f"/torrents/info/{tid}")
     return inf
 
 
-def stream_magnet(magnet: str) -> dict:
-    """magnet -> URL directa. Devuelve {url, filename} si está listo, o
-    {progress} si RD aún lo está bajando a sus servidores, o {error}."""
+def _directa(link: str) -> dict:
+    un = _raw("POST", "/unrestrict/link", {"link": link})
+    if not un.get("download"):
+        raise ErrorRD("No se pudo generar el enlace directo.")
+    return {"url": un["download"], "filename": un.get("filename") or "video"}
+
+
+def _en_rar(d: dict) -> bool:
+    return packs.es_comprimido(d["filename"]) or packs.es_comprimido(d["url"].split("?")[0])
+
+
+def _suelto(magnet: str, file_id: int, tries: int) -> dict:
+    """Con varios archivos marcados, Real-Debrid a veces los mete en un .rar. En vez
+    de bajarlo entero y descomprimirlo, se le pide SOLO ese archivo, y entonces lo da
+    tal cual: no hay nada que descomprimir."""
+    clave = f"{_hash(magnet)}#{file_id}"
     try:
-        tid = _torrent_for(magnet)
-        if not tid:
-            return {"error": "RD no aceptó el magnet."}
-        inf = _wait_downloaded(tid)
+        tid, _ = _torrent_for(magnet, clave, nuevo=True)
+        inf = _wait_downloaded(tid, tries, file_id)
         if inf.get("status") != "downloaded":
             return {"progress": int(inf.get("progress") or 0)}
-        links = inf.get("links") or []
-        if not links:
-            return {"error": "RD no devolvió enlaces."}
-        un = _raw("POST", "/unrestrict/link", {"link": links[0]})
-        dl = un.get("download", "")
-        if not dl:
-            return {"error": "No se pudo generar el enlace directo."}
-        return {"url": dl, "filename": un.get("filename") or inf.get("filename") or "video"}
+        if not inf.get("links"):
+            raise ErrorRD("Real-Debrid no devolvió enlaces.")
+        d = _directa(inf["links"][0])
+    except ErrorRD:
+        _torrent_id_by_magnet.pop(clave, None)
+        raise
+    return {"error": COMPRIMIDO} if _en_rar(d) else d
+
+
+def stream_magnet(magnet: str, file_idx: int | None = None, season: int | None = None,
+                  episode: int | None = None, file_id: int | None = None, rapido: bool = False) -> dict:
+    """magnet -> el vídeo pedido. Devuelve {url, filename}; {progress} si RD aún lo
+    está bajando; {pick: [archivos]} si hay varios y no está claro cuál; o {error}.
+
+    `rapido`: para probar varios enlaces seguidos; si no está listo, no se deja a
+    medias en la cuenta."""
+    tries, h = (4 if rapido else 12), _hash(magnet)
+    try:
+        if file_id:
+            return _suelto(magnet, file_id, tries)
+        tid, mio = _torrent_for(magnet, h)
+        inf = _wait_downloaded(tid, tries)
+        if inf.get("status") != "downloaded":
+            if rapido and mio:
+                _torrent_id_by_magnet.pop(h, None)
+                _raw("DELETE", f"/torrents/delete/{tid}")
+            return {"progress": int(inf.get("progress") or 0)}
+        que, sel = packs.elegir(_archivos(inf), file_idx, season, episode)
+        if que in ("comprimido", "nada"):
+            return {"error": COMPRIMIDO if que == "comprimido" else SIN_VIDEO}
+        if que == "preguntar":
+            return {"pick": [_ficha_archivo(f) for f in sel]}
+        link = next((f["link"] for f in _files_from(inf) if f["id"] == sel["id"]), "")
+        if link:
+            d = _directa(link)
+            if not _en_rar(d):
+                return d
+        return _suelto(magnet, sel["id"], tries)
     except ErrorRD as e:
-        # Si el torrent cacheado ya no existe en RD, que el próximo intento lo re-añada
-        _torrent_id_by_magnet.pop(magnet, None)
+        # Si el torrent recordado ya no existe en RD, que el próximo intento lo re-añada
+        _torrent_id_by_magnet.pop(h, None)
         return {"error": str(e)}
+
+
+def _ficha_archivo(f: dict, link: str = "") -> dict:
+    name = f["path"].lstrip("/")
+    return {"id": f["id"], "name": name, "short": name.rsplit("/", 1)[-1], "bytes": f["bytes"],
+            "size": S.human_size(f["bytes"]), "link": link}
 
 
 def _files_from(inf: dict) -> list[dict]:
-    """Ficheros listos de un torrent, en orden natural (04x02 antes de 04x10).
-    Los enlaces vienen en el MISMO orden que los archivos marcados, así que se
-    emparejan por posición ANTES de ordenar."""
-    chosen = [(str(f.get("path", "")).lstrip("/"), int(f.get("bytes") or 0))
-              for f in inf.get("files") or [] if int(f.get("selected") or 0) == 1]
-    out = []
-    for i, link in enumerate(inf.get("links") or []):
-        name, size = chosen[i] if i < len(chosen) else (f"Archivo {i + 1}", 0)
-        out.append({"name": name, "short": name.rsplit("/", 1)[-1], "bytes": size,
-                    "size": S.human_size(size), "link": link})
+    """Los vídeos listos de un torrent, en orden natural (04x02 antes de 04x10).
+    RD da los enlaces en el MISMO orden que los archivos marcados; si no hay tantos
+    como archivos es que los ha comprimido, y entonces van sin enlace."""
+    sel = [f for f in _archivos(inf) if f["selected"]]
+    links = inf.get("links") or []
+    sueltos = len(links) == len(sel)
+    out = [_ficha_archivo(f, links[i] if sueltos else "") for i, f in enumerate(sel)]
+    out = [f for f in out if packs.es_video(f["name"])]
     out.sort(key=lambda f: S.natural_key(f["name"]))
     return out
-
-
-def pack_files(magnet: str) -> dict:
-    """Abre un PACK: lo añade si hace falta, espera a que RD lo tenga y devuelve
-    la lista de capítulos. stream_magnet no sirve: coge siempre el primero."""
-    try:
-        tid = _torrent_for(magnet)
-        if not tid:
-            return {"error": "Real-Debrid no aceptó el magnet."}
-        inf = _wait_downloaded(tid)
-        if inf.get("status") != "downloaded":
-            return {"progress": int(inf.get("progress") or 0)}
-        files = _files_from(inf)
-        return {"files": files} if files else {"error": "El pack no trae ningún vídeo reconocible."}
-    except ErrorRD as e:
-        _torrent_id_by_magnet.pop(magnet, None)
-        return {"error": str(e)}
 
 
 def unrestrict(link: str) -> dict:
@@ -381,7 +441,7 @@ def torrent_files(tid: str) -> dict:
     files = _files_from(inf)
     if not files:
         return {"error": f"Todavía no hay nada listo: {status_es(inf.get('status', ''))}."}
-    return {"files": files}
+    return {"files": files, "magnet": S.build_magnet(str(inf.get("hash") or "").lower(), str(inf.get("filename") or ""))}
 
 
 def delete_torrent(tid: str) -> str | None:

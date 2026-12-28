@@ -56,22 +56,24 @@ que por debajo es **FFmpeg**. Comprobado en este PC con vídeos reales por HTTPS
 
 ## Qué hace (fases 1 y 2)
 
-- **Descubrir**: filas de Netflix, Prime Video, HBO Max y Disney+ (TMDB),
-  géneros, **Continuar viendo**, **Mi lista**, **Recomendado para ti**,
+- **Inicio**: portada, **Continuar viendo** (películas y series juntas; un clic y
+  sigue por donde iba), filas de Netflix, Prime Video, HBO Max y Disney+ (TMDB),
+  géneros, **Mi lista**, **Recomendado para ti**,
   exploración en rejilla («Ver más») y avisos de **episodios nuevos** de las
-  series de Mi lista. El selector Películas / Series manda en toda la pantalla.
+  series de Mi lista. El selector Películas / Series manda en los catálogos.
+- **Biblioteca**: Mi lista y el historial de lo visto y lo empezado.
 - **Buscar** por título (también con perfil infantil).
 - **Ficha** con la disposición de la tele: carátula a la izquierda, ficha y
-  enlaces a la derecha, tráiler y Mi lista. En películas los enlaces salen solos;
-  en series, al pulsar el episodio.
+  enlaces a la derecha, tráiler y Mi lista. El botón grande
+  («Ver», «Seguir viendo T1 E3») busca y pone solo el mejor enlace que esté listo;
+  también se puede elegir a mano y marcar como visto.
 - **Enlaces** de Peerflix, Torrentio, el addon extra y **tu propia cuenta de
   Real-Debrid**, pintados según contesta cada motor, con filtros por motor,
-  idioma y calidad, **packs de temporada** con selector de capítulo y la ventana
+  idioma y calidad, **packs de temporada** que abren directamente tu capítulo y la ventana
   de «Real-Debrid lo está preparando…» con reintento automático.
 - **Reproductor propio**: pista de audio, subtítulos internos o un `.srt`/`.vtt`
   tuyo, velocidad, pantalla completa, reanuda donde lo dejaste, guarda el
-  progreso cada 10 s y **siguiente episodio** con el mismo motor, calidad e
-  idioma. O, si se prefiere, **VLC** (Ajustes → Reproducción).
+  progreso cada 10 s y **siguiente episodio** con cuenta atrás, ya preparado. O, si se prefiere, **VLC** (Ajustes → Reproducción).
 - **Descargas** con **pausa y continuación** (HTTP `Range`) y **renovación del
   enlace** de Real-Debrid si caduca. Al cerrar la app se pausan (avisa antes) y
   siguen desde donde iban al volver. Carpeta elegible (por defecto
@@ -87,7 +89,7 @@ que por debajo es **FFmpeg**. Comprobado en este PC con vídeos reales por HTTPS
 
 ## Teclado
 
-Esc vuelve atrás · Ctrl+F busca · Ctrl+1…4 cambia de sección · Tab y flechas
+Esc vuelve atrás · Ctrl+F busca · Ctrl+1…5 cambia de sección · Tab y flechas
 mueven el foco (con el anillo blanco de la tele) · Intro abre.
 En el reproductor: Espacio pausa · ←/→ 10 s · ↑/↓ volumen · F pantalla
 completa · M silencio · N siguiente episodio.
@@ -108,6 +110,7 @@ escritorio/
     realdebrid.py           RealDebrid.kt   magnet -> URL directa, cuenta, packs
     tmdb.py                 Tmdb.kt         catálogos y fichas
     watch_store.py          WatchStore.kt   progreso y vistos
+    packs.py                Packs.kt        qué archivo del torrent es el pedido
     sync.py                 Sync.kt         Firebase Auth + Firestore por REST
     google_login.py         (nuevo)         Google con el Firebase de la web
     downloads.py            Downloads.kt    pausa, continuar, renovar enlace

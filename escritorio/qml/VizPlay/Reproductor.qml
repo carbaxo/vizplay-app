@@ -11,7 +11,7 @@ import QtCore
 // de audio y subtítulos como ExoPlayer.
 //
 // Guarda el «continuar viendo» cada 10 s y al salir, reanuda donde se dejó y
-// ofrece el siguiente episodio buscándolo con el MISMO motor, calidad e idioma.
+// deja listo el siguiente episodio antes de acabar, para enlazarlo sin esperas.
 //
 // Teclado: Espacio/K pausa · ←/→ 10 s · ↑/↓ volumen · F pantalla completa ·
 // M silencio · N siguiente episodio · Esc salir de pantalla completa / cerrar.
@@ -32,6 +32,11 @@ Rectangle {
     property bool buscandoSiguiente: false
     property string avisoTxt: ""
     readonly property bool esSerie: ctx.type === "series" && ctx.episode > 0
+    property var prox: null            // el siguiente episodio, ya preparado
+    property bool proxPedido: false
+    property bool noSeguir: false      // ha dicho que no quiere el siguiente
+    readonly property bool cercaDelFinal: esSerie && mp.duration > 0 && mp.position > 60000 && restante < 120
+    onCercaDelFinalChanged: if (cercaDelFinal && !proxPedido) { proxPedido = true; pedirSiguiente(d => rep.prox = d.url ? d : null) }
     readonly property real restante: (mp.duration - mp.position) / 1000
 
     Settings { id: ajustes; category: "reproductor"; property real volumen: 1.0; property bool mudo: false }
@@ -48,7 +53,11 @@ Rectangle {
                 if (rep.ctx.resume > 5) { mp.position = rep.ctx.resume * 1000; rep.aviso("Seguimos donde lo dejaste: " + App.tiempo(rep.ctx.resume)) }
                 mp.play()
             }
-            if (mediaStatus === MediaPlayer.EndOfMedia) { rep.guardar(); controles.mostrar() }
+            if (mediaStatus === MediaPlayer.EndOfMedia) {
+                rep.guardar(true)
+                controles.mostrar()
+                if (rep.prox && !rep.noSeguir) rep.siguiente()
+            }
         }
         onErrorOccurred: function (err, texto) { rep.error = texto || "No se pudo reproducir el vídeo." }
         onPlaybackStateChanged: backend.mantenerDespierto(playbackState === MediaPlayer.PlayingState)
@@ -349,6 +358,39 @@ Rectangle {
         }
     }
 
+    // «Siguiente episodio» con cuenta atrás, como en Netflix
+    Rectangle {
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.rightMargin: Tema.px(32)
+        anchors.bottomMargin: (controles.visible ? barraAbajo.height : 0) + Tema.px(24)
+        width: colProx.implicitWidth + Tema.px(36)
+        height: colProx.implicitHeight + Tema.px(32)
+        radius: Tema.radioTarjeta
+        color: "#f0202020"
+        z: 20
+        readonly property bool toca: rep.prox !== null && !rep.noSeguir && rep.error === ""
+                                     && (rep.restante < 30 || mp.mediaStatus === MediaPlayer.EndOfMedia)
+        opacity: toca ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: 220 } }
+        Behavior on anchors.bottomMargin { NumberAnimation { duration: 200 } }
+        ColumnLayout {
+            id: colProx
+            anchors.centerIn: parent
+            spacing: Tema.px(10)
+            Etiqueta {
+                text: rep.prox ? "Sigue T" + rep.prox.season + " E" + rep.prox.episode + " en " + Math.max(0, Math.ceil(rep.restante)) + " s" : ""
+                estilo: "titleMedium"
+            }
+            Row {
+                spacing: Tema.px(8)
+                Boton { text: "Ver ya"; icono: "play"; onClicked: rep.siguiente() }
+                Boton { text: "No, gracias"; tipo: "secundario"; onClicked: { rep.noSeguir = true; rep.forceActiveFocus() } }
+            }
+        }
+    }
+
     FileDialog {
         id: elegirSub
         title: "Elige un subtítulo"
@@ -388,41 +430,53 @@ Rectangle {
         else { _visAntes = w.visibility; w.visibility = Window.FullScreen }
     }
     function salir() {
-        guardar()
+        guardar(true)
         mp.stop()
         backend.mantenerDespierto(false)
         const w = rep.Window.window
         if (w && w.visibility === Window.FullScreen) w.visibility = _visAntes === Window.FullScreen ? Window.Windowed : _visAntes
         rep.cerrar()
     }
-    function guardar() {
+    // `ya`: subirlo a la cuenta sin esperar (al salir o al acabar)
+    function guardar(ya) {
         if (!(ctx.tmdbId > 0) || mp.position < 5000) return
         App.llamar("progress", { tmdbId: ctx.tmdbId, type: ctx.type, season: ctx.season, episode: ctx.episode,
                                  name: ctx.name, poster: ctx.poster, position: mp.position / 1000,
-                                 duration: mp.duration > 0 ? mp.duration / 1000 : 0 })
+                                 duration: mp.duration > 0 ? mp.duration / 1000 : 0, ya: ya === true })
     }
     Timer { interval: 10000; repeat: true; running: mp.playbackState === MediaPlayer.PlayingState; onTriggered: rep.guardar() }
 
+    function pedirSiguiente(cb) {
+        const deEste = ctx.url
+        App.llamar("nextEpisode", { tmdbId: ctx.tmdbId, title: ctx.name, season: ctx.season, episode: ctx.episode },
+                   m => { if (rep.ctx.url === deEste) cb(m.ok ? m.data : { error: m.error }) })
+    }
     function siguiente() {
         if (!esSerie || buscandoSiguiente) return
-        guardar()   // deja el actual registrado como visto
+        guardar(true)   // deja el actual registrado
+        if (prox) { poner(prox); return }
         buscandoSiguiente = true
-        aviso("Buscando T" + ctx.season + "E" + (ctx.episode + 1) + "…", 4000)
-        App.llamar("nextEpisode", { tmdbId: ctx.tmdbId, season: ctx.season, episode: ctx.episode,
-                                    engine: ctx.engine || "", quality: ctx.quality || "", lang: ctx.lang || null }, function (m) {
+        aviso("Buscando el siguiente episodio…", 8000)
+        pedirSiguiente(function (d) {
             rep.buscandoSiguiente = false
-            const d = m.ok ? m.data : { error: m.error }
-            if (!d.url) { rep.aviso(d.error || "No hay fuentes del siguiente episodio", 3500); return }
-            rep.ctx = Object.assign({}, rep.ctx, { url: d.url, season: d.season, episode: d.episode, resume: 0,
-                                                   subtitle: "T" + d.season + " · E" + d.episode,
-                                                   engine: d.result.engine, quality: d.result.quality, lang: d.result.lang })
-            rep.reanudado = false
-            rep.error = ""
-            rep.cues = []
-            rep.nombreSub = ""
-            mp.play()
-            rep.aviso("T" + d.season + "E" + d.episode, 2000)
+            if (d.url) rep.poner(d)
+            else rep.aviso(d.error || "No hay enlaces del siguiente episodio", 3500)
         })
+    }
+    function poner(d) {
+        prox = null
+        proxPedido = false
+        noSeguir = false
+        reanudado = false
+        error = ""
+        cues = []
+        nombreSub = ""
+        ctx = Object.assign({}, ctx, { url: d.url, season: d.season, episode: d.episode,
+                                       resume: App.reanudar(App.clave(ctx.tmdbId, "series", d.season, d.episode)),
+                                       subtitle: "T" + d.season + " · E" + d.episode })
+        mp.play()
+        aviso("T" + d.season + " E" + d.episode, 2000)
+        forceActiveFocus()
     }
 
     Keys.onPressed: function (ev) {

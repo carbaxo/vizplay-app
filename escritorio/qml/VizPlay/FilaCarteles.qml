@@ -12,6 +12,7 @@ ColumnLayout {
     property bool verMas: false
     property bool continuar: false     // tarjetas de «Continuar viendo»
     signal abrir(var t)
+    signal quitar(var t)
     signal pedirMas()
     Layout.fillWidth: true
     spacing: Tema.px(8)
@@ -101,9 +102,13 @@ ColumnLayout {
         id: tarjetaContinuar
         Poster {
             titulo: ({ title: dato.name, poster: dato.poster })
-            progreso: dato.duration > 0 ? Math.min(1, dato.position / dato.duration) : 0
-            subtitulo: dato.season ? ("T" + dato.season + " · E" + dato.episode) : "Película"
+            progreso: dato.isNext ? 0 : dato.duration > 0 ? Math.min(1, dato.position / dato.duration) : 0
+            readonly property int quedan: dato.duration > 0 ? Math.ceil((dato.duration - dato.position) / 60) : 0
+            subtitulo: (dato.season ? "T" + dato.season + " E" + dato.episode + " · " : "")
+                       + (dato.isNext ? "Siguiente" : quedan > 0 ? "quedan " + quedan + " min" : "A medias")
+            quitable: true
             onClicked: fila.abrir(dato)
+            onQuitar: fila.quitar(dato)
             onActiveFocusChanged: if (activeFocus) lista.currentIndex = parent.index
         }
     }

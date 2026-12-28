@@ -8,12 +8,13 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 os.environ["VIZPLAY_DATA"] = tempfile.mkdtemp(prefix="vizplay-test-")
 
-from escritorio.nucleo import almacen, lang, links, motores, prefs, sync, watch_store  # noqa: E402
+from escritorio.nucleo import almacen, lang, links, motores, packs, prefs, realdebrid, sync, watch_store  # noqa: E402
 from escritorio.nucleo import search as S  # noqa: E402
 
 prefs.init()
@@ -149,6 +150,113 @@ class Progreso(unittest.TestCase):
     def test_ignora_poco_rato(self):
         watch_store.record(30, "movie", None, None, "x", None, 3, 100)
         self.assertIsNone(watch_store.progress_for("movie:30"))
+
+
+    def _p(self, key, pos=0.0, visto=False, at="1", **k):
+        t = key.split(":")
+        serie = t[0] == "series"
+        return watch_store.parse([{"key": key, "titleId": ":".join(t[:2]), "position": pos, "duration": 1000,
+                                   "watched": visto, "updatedAt": at, **({"season": t[2], "episode": t[3]} if serie else {}),
+                                   **k}])[0]
+
+    def test_volver_a_ver_no_quita_el_visto(self):
+        watch_store.record(20, "movie", None, None, "Peli", None, 1150, 1200)
+        watch_store.record(20, "movie", None, None, "Peli", None, 60, 1200)
+        self.assertTrue(watch_store.is_watched_title("movie", 20))
+
+    def test_unir_gana_lo_reciente(self):
+        m = watch_store.unir([self._p("movie:1", 100, at="2")], [self._p("movie:1", 900), self._p("movie:2", 50)])
+        self.assertEqual({p["key"]: p["position"] for p in m}, {"movie:1": 100, "movie:2": 50})
+
+    def test_continuar_una_por_serie_y_el_siguiente(self):
+        eps = lambda _i: {1: 3, 2: 2}  # noqa: E731
+        c = watch_store.continuar([self._p("series:7:1:1", 200), self._p("series:7:1:2", 300, at="2")], eps)
+        self.assertEqual([x["episode"] for x in c], [2])
+        c = watch_store.continuar([self._p("series:7:1:3", visto=True)], eps)
+        self.assertEqual((c[0]["season"], c[0]["episode"], c[0]["isNext"]), (2, 1, True))
+        self.assertEqual(watch_store.continuar([self._p("series:7:2:2", visto=True)], eps), [])
+        self.assertEqual(watch_store.continuar([self._p("movie:1", 300, hidden=True)], eps), [])
+
+    def test_cada_perfil_lo_suyo_y_se_junta_con_la_nube(self):
+        watch_store.record(20, "movie", None, None, "Peli", None, 100, 1200)
+        watch_store.abrir_perfil("u", "a", [self._p("movie:30", 300)])
+        self.assertEqual({p["tmdbId"] for p in watch_store.lista}, {20, 30})
+        watch_store.abrir_perfil("u", "b", [])
+        self.assertEqual(watch_store.lista, [])
+        watch_store.abrir_perfil("u", "a", [])
+        self.assertEqual(len(watch_store.lista), 2)
+        watch_store.cerrar_perfil()
+
+
+class RdFalso:
+    """Un Real-Debrid de mentira: con varios archivos marcados, los mete en un .rar."""
+    def __init__(self, names, rar, listo=True):
+        self.names, self.rar, self.listo, self.t = names, rar, listo, {}
+
+    def __call__(self, method, path, form=None, tok=None):
+        tid = path.rsplit("/", 1)[-1]
+        if path.startswith("/torrents?"):
+            return []
+        if path == "/torrents/addMagnet":
+            self.t[f"t{len(self.t) + 1}"] = []
+            return {"id": f"t{len(self.t)}"}
+        if "selectFiles" in path:
+            self.t[tid] = [int(x) for x in form["files"].split(",")]
+            return {}
+        if "delete" in path:
+            del self.t[tid]
+            return {}
+        if "info" in path:
+            sel = self.t[tid]
+            return {"status": ("downloaded" if self.listo else "downloading") if sel else "waiting_files_selection",
+                    "progress": 12,
+                    "files": [{"id": i, "path": "/" + n, "bytes": 10 ** 9, "selected": int(i in sel)}
+                              for i, n in enumerate(self.names, 1)],
+                    "links": ["rar"] if self.rar and len(sel) > 1 else [f"l{i}" for i in sel]}
+        n = "pack.rar" if form["link"] == "rar" else self.names[int(form["link"][1:]) - 1]
+        return {"download": "https://x/" + n, "filename": n}
+
+
+class PacksRd(unittest.TestCase):
+    EPS = [f"Serie.S01E0{n}.mkv" for n in range(1, 5)]
+    MAG = "magnet:?xt=urn:btih:abc&dn=x"
+
+    def _rd(self, *a, **k):
+        falso = RdFalso(*a, **k)
+        realdebrid._torrent_id_by_magnet.clear()
+        for p in (mock.patch.object(realdebrid, "_raw", falso), mock.patch.object(realdebrid.time, "sleep")):
+            p.start()
+            self.addCleanup(p.stop)
+        return falso
+
+    def test_da_el_capitulo_pedido(self):
+        self._rd(self.EPS, False)
+        self.assertEqual(realdebrid.stream_magnet(self.MAG, season=1, episode=3)["filename"], self.EPS[2])
+
+    def test_en_rar_se_pide_solo_ese(self):
+        rd = self._rd(self.EPS, True)
+        for _ in range(2):
+            self.assertEqual(realdebrid.stream_magnet(self.MAG, season=1, episode=3)["filename"], self.EPS[2])
+        self.assertEqual(list(rd.t.values())[-1], [3])
+        self.assertEqual(len(rd.t), 2)
+
+    def test_rapido_no_deja_nada(self):
+        rd = self._rd(self.EPS, False, listo=False)
+        self.assertEqual(realdebrid.stream_magnet(self.MAG, season=1, episode=3, rapido=True), {"progress": 12})
+        self.assertEqual(rd.t, {})
+
+    def test_varias_se_pregunta(self):
+        self._rd(["Uno.mkv", "Dos.mkv"], False)
+        self.assertEqual(len(realdebrid.stream_magnet(self.MAG)["pick"]), 2)
+        self.assertEqual(realdebrid.stream_magnet(self.MAG, file_id=2)["filename"], "Dos.mkv")
+
+    def test_solo_rar(self):
+        self._rd(["Peli.rar"], False)
+        self.assertEqual(realdebrid.stream_magnet(self.MAG)["error"], realdebrid.COMPRIMIDO)
+
+    def test_carpeta_de_temporada(self):
+        l = [{"id": n, "path": f"/Temporada {n}/05 - X.avi", "bytes": 1} for n in (1, 2)]
+        self.assertEqual(packs.elegir(l, None, 2, 5), ("uno", l[1]))
 
 
 class Firestore(unittest.TestCase):

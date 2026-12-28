@@ -89,6 +89,7 @@ def parse_streams(body: dict, engine: str) -> list[S.Result]:
             quality=S.quality(combined),
             engine=engine,
             info=S.pick_info(detail, filename),
+            file_idx=s["fileIdx"] if isinstance(s.get("fileIdx"), int) else None,
         ))
     return out
 

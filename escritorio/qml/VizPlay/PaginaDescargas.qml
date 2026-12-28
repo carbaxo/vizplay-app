@@ -38,6 +38,14 @@ Item {
         function onPegarMagnet(m) { entrada.text = m; pag.desplegado = true; pag.msg = "Pegado. Pulsa «Añadir a Real-Debrid»." }
     }
 
+    Timer {
+        id: espera
+        property var accion: null
+        interval: 4000
+        function lanzar(a) { accion = a; restart() }
+        onTriggered: if (accion) accion()
+    }
+
     function anadir() {
         ocupado = true
         msg = entrada.text.trim().toLowerCase().indexOf("magnet:") === 0 ? "Añadiendo el magnet a Real-Debrid…" : "Preparando el enlace con Real-Debrid…"
@@ -50,15 +58,23 @@ Item {
             pag.refrescar()
         })
     }
-    function usarEnlace(link, descarga, nombre) {
+    // Si Real-Debrid lo tiene dentro de un comprimido, `file` llega sin enlace y se
+    // le pide ese archivo suelto, que puede tardar un poco.
+    function usarEnlace(file, descarga, magnet, intento) {
         ocupado = true
-        msg = "Preparando el enlace…"
-        App.llamar("rdUnrestrict", { link: link }, function (m) {
+        msg = intento ? msg : "Preparando el enlace…"
+        const suelto = !file.link
+        App.llamar(suelto ? "rdStream" : "rdUnrestrict", suelto ? { magnet: magnet, fileId: file.id } : { link: file.link }, function (m) {
             pag.ocupado = false
+            if (m.ok && m.data.progress !== undefined && (intento || 0) < 25) {
+                pag.msg = "Real-Debrid está sacando ese vídeo suelto: " + m.data.progress + "%"
+                espera.lanzar(() => pag.usarEnlace(file, descarga, magnet, (intento || 0) + 1))
+                return
+            }
             const d = m.ok ? m.data : { error: m.error }
             if (!d.url) { pag.msg = d.error || "No se pudo preparar el enlace."; return }
-            if (descarga) { App.llamar("dlAdd", { url: d.url, name: d.filename }); pag.msg = "⬇ Descarga encolada: " + d.filename }
-            else { pag.msg = ""; App.reproducir({ url: d.url, name: nombre || d.filename, type: "movie", tmdbId: -1 }) }
+            if (descarga) { App.llamar("dlAdd", { url: d.url, name: d.filename, magnet: suelto ? magnet : "", fileId: suelto ? file.id : null }); pag.msg = "⬇ Descarga encolada: " + d.filename }
+            else { pag.msg = ""; App.reproducir({ url: d.url, name: file.short || d.filename, type: "movie", tmdbId: -1 }) }
         })
     }
     function abrirTorrent(t, descarga) {
@@ -69,8 +85,8 @@ Item {
             const d = m.ok ? m.data : { error: m.error }
             if (!d.files) { pag.msg = d.error || "No se pudo leer el torrent."; return }
             pag.msg = ""
-            if (d.files.length === 1) pag.usarEnlace(d.files[0].link, descarga, d.files[0].short)
-            else pag.elegir = { files: d.files, descarga: descarga }
+            if (d.files.length === 1) pag.usarEnlace(d.files[0], descarga, d.magnet)
+            else pag.elegir = { files: d.files, descarga: descarga, magnet: d.magnet }
         })
     }
     onElegirChanged: elegir ? ventanaElegir.open() : ventanaElegir.close()
@@ -236,7 +252,7 @@ Item {
                 padding: Tema.px(10)
                 hoverEnabled: true
                 focusPolicy: Qt.StrongFocus
-                onClicked: { const e = pag.elegir; pag.elegir = null; pag.usarEnlace(modelData.link, e.descarga, modelData.short) }
+                onClicked: { const e = pag.elegir; pag.elegir = null; pag.usarEnlace(modelData, e.descarga, e.magnet) }
                 Keys.onReturnPressed: clicked()
                 background: Rectangle { radius: Tema.radio; color: fe.hovered || fe.activeFocus ? Tema.ringSoft : "transparent" }
                 contentItem: RowLayout {

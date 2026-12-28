@@ -49,10 +49,17 @@ ApplicationWindow {
     Binding { target: Tema; property: "k"; value: App.st.prefs && App.st.prefs.bigText ? 1.15 : 1.0 }
 
     property int pagina: 0
+    onPaginaChanged: entraPagina.restart()
+    // Cambiar de sección: aparece subiendo un poco, sin cortes
+    ParallelAnimation {
+        id: entraPagina
+        NumberAnimation { target: paginas; property: "opacity"; from: 0; to: 1; duration: 200 }
+        NumberAnimation { target: paginas; property: "y"; from: Tema.px(16); to: 0; duration: 260; easing.type: Easing.OutCubic }
+    }
     property var ficha: null          // título abierto en la ficha
     property var reproduciendo: null  // contexto del reproductor
     property var preguntar: null      // ctx pendiente de «¿con qué lo abrimos?»
-    readonly property var secciones: [["inicio", "Descubrir"], ["buscar", "Buscar"], ["descargar", "Descargas"], ["ajustes", "Ajustes"]]
+    readonly property var secciones: [["inicio", "Inicio"], ["buscar", "Buscar"], ["corazon", "Biblioteca"], ["descargar", "Descargas"], ["ajustes", "Ajustes"]]
 
     Connections {
         target: App
@@ -89,7 +96,7 @@ ApplicationWindow {
     Shortcut { sequences: [StandardKey.Back, "Esc", "Backspace"]; enabled: !ventana.reproduciendo && !(ventana.activeFocusItem instanceof TextInput); onActivated: ventana.atras() }
     Shortcut { sequence: "Ctrl+F"; enabled: !ventana.reproduciendo; onActivated: { ventana.ficha = null; ventana.pagina = 1; buscar.item && buscar.item.enfocar() } }
     Repeater {
-        model: 4
+        model: ventana.secciones.length
         Item {
             required property int index
             Shortcut {
@@ -171,7 +178,7 @@ ApplicationWindow {
                         anchors.fill: parent
                         anchors.margins: Tema.px(10)
                         Etiqueta { Layout.fillWidth: true; text: "Conecta Real-Debrid para ver y descargar."; color: Tema.warn; estilo: "labelSmall" }
-                        Boton { text: "Ir a Ajustes"; compacto: true; tipo: "secundario"; onClicked: { ventana.ficha = null; ventana.pagina = 3 } }
+                        Boton { text: "Ir a Ajustes"; compacto: true; tipo: "secundario"; onClicked: { ventana.ficha = null; ventana.pagina = App.pagAjustes } }
                     }
                 }
 
@@ -218,18 +225,27 @@ ApplicationWindow {
             Layout.fillHeight: true
 
             StackLayout {
-                anchors.fill: parent
+                id: paginas
+                width: parent.width
+                height: parent.height
                 currentIndex: ventana.pagina
                 visible: !ventana.ficha
                 Loader { id: descubrir; sourceComponent: PaginaDescubrir {} }
                 Loader { id: buscar; sourceComponent: PaginaBuscar {} }
-                Loader { active: ventana.pagina === 2 || item !== null; sourceComponent: PaginaDescargas {} }
-                Loader { active: ventana.pagina === 3 || item !== null; sourceComponent: PaginaAjustes {} }
+                Loader { active: ventana.pagina === 2 || item !== null; sourceComponent: PaginaBiblioteca {} }
+                Loader { active: ventana.pagina === App.pagDescargas || item !== null; sourceComponent: PaginaDescargas {} }
+                Loader { active: ventana.pagina === App.pagAjustes || item !== null; sourceComponent: PaginaAjustes {} }
             }
             Loader {
                 id: fichaLoader
                 anchors.fill: parent
                 active: ventana.ficha !== null
+                onLoaded: entraFicha.restart()
+                ParallelAnimation {
+                    id: entraFicha
+                    NumberAnimation { target: fichaLoader; property: "opacity"; from: 0; to: 1; duration: 220 }
+                    NumberAnimation { target: fichaLoader; property: "scale"; from: 1.02; to: 1; duration: 260; easing.type: Easing.OutCubic }
+                }
                 sourceComponent: PaginaFicha {
                     titulo: ventana.ficha
                     onVolver: ventana.ficha = null
@@ -271,7 +287,7 @@ ApplicationWindow {
 
     SelectorPerfil {
         id: selector
-        onGestionar: { ventana.ficha = null; ventana.pagina = 3 }
+        onGestionar: { ventana.ficha = null; ventana.pagina = App.pagAjustes }
     }
     // Al entrar con una cuenta de varios perfiles, se pregunta quién ve (Netflix)
     property bool preguntado: false

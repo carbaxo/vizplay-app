@@ -35,6 +35,8 @@ class Result:
     info: str = ""
     # Es un PACK (temporada o serie completa): hay que elegir capítulo dentro.
     pack: bool = False
+    # Qué archivo del torrent es el capítulo (desde 0), si el addon lo dice
+    file_idx: int | None = None
 
     def from_engine(self, e: str) -> bool:
         """¿Lo devolvió este motor? (un enlace puede venir de varios)."""
@@ -54,7 +56,7 @@ class Result:
             "magnet": self.magnet, "lang": self.lang, "flag": lang.flag(self.lang),
             "langLabel": lang.label(self.lang), "quality": self.quality,
             "engine": self.engine, "engineLabel": self.engine_label,
-            "info": self.info, "pack": self.pack,
+            "info": self.info, "pack": self.pack, "fileIdx": self.file_idx,
         }
 
 
@@ -271,6 +273,17 @@ def episode_fit(name: str, season: int, episode: int) -> Fit:
     return Fit.OK
 
 
+def episode_of(name: str) -> tuple[int, int] | None:
+    """El capítulo de un archivo, si su nombre apunta a UNO solo."""
+    n = _flat(name)
+    if _EP_RANGO.search(n):
+        return None
+    vistos = {(int(a), int(b)) for rx in (_EP_SxE, _EP_NxN) for a, b in rx.findall(n)}
+    for m in _EP_CAP.finditer(n):
+        vistos |= {(int(d[:-2]), int(d[-2:])) for d in m.groups() if d}
+    return vistos.pop() if len(vistos) == 1 else None
+
+
 _TRACKERS = [
     "udp://tracker.opentrackr.org:1337/announce",
     "udp://open.tracker.cl:1337/announce",
@@ -315,7 +328,9 @@ def merge_results(acc: list[Result]) -> list[Result]:
             quality=prev.quality if prev.quality != QUALITY_OTHER else r.quality,
             lang=prev.lang or r.lang,
             info=prev.info or r.info,
-            pack=prev.pack or r.pack,
+            file_idx=prev.file_idx if prev.file_idx is not None else r.file_idx,
+            # Es un pack solo si ninguno sabe qué archivo es el capítulo
+            pack=(prev.pack or r.pack) and prev.file_idx is None and r.file_idx is None,
         )
     return list(by_hash.values())
 
@@ -330,5 +345,5 @@ def relevantes(items: list[Result], season: int | None, episode: int | None) -> 
         fit = episode_fit(f"{r.name} {r.info}", season, episode)
         if fit is Fit.NO:
             continue
-        out.append(r if (fit is Fit.OK or r.pack) else r.copy(pack=True))
+        out.append(r if (fit is Fit.OK or r.pack) else r.copy(pack=r.file_idx is None))
     return out

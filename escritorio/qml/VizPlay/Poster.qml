@@ -13,6 +13,9 @@ AbstractButton {
     property real progreso: -1
     property string subtitulo: ""
     property bool visto: false
+    property bool quitable: false      // «×» para sacarla de la fila (o la tecla Supr)
+    signal quitar()
+    Keys.onDeletePressed: if (quitable) quitar()
     readonly property bool resaltado: p.visualFocus || p.activeFocus || p.hovered
 
     implicitWidth: ancho
@@ -20,7 +23,7 @@ AbstractButton {
     focusPolicy: Qt.StrongFocus
     hoverEnabled: true
     scale: resaltado ? 1.06 : 1.0
-    Behavior on scale { NumberAnimation { duration: 120 } }
+    Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
     z: resaltado ? 5 : 0
     Keys.onReturnPressed: clicked()
     Keys.onEnterPressed: clicked()
@@ -50,6 +53,20 @@ AbstractButton {
                 Etiqueta { id: vt; anchors.centerIn: parent; text: "✓ Visto"; estilo: "labelSmall" }
             }
             Anillo { activo: p.resaltado }
+            AbstractButton {
+                visible: p.quitable && p.resaltado
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: Tema.px(6)
+                width: Tema.px(28); height: width
+                focusPolicy: Qt.NoFocus
+                hoverEnabled: true
+                ToolTip.visible: hovered
+                ToolTip.text: "Quitar de esta fila (Supr)"
+                onClicked: p.quitar()
+                background: Rectangle { radius: width / 2; color: parent.hovered ? Tema.accent : "#cc000000" }
+                contentItem: Icono { nombre: "cerrar"; tam: Tema.px(12) }
+            }
         }
         Barra {
             visible: p.progreso >= 0

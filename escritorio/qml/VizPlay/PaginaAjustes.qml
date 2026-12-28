@@ -417,7 +417,7 @@ Item {
             }
             Etiqueta {
                 Layout.fillWidth: true; secundario: true; estilo: "labelSmall"
-                text: "Teclado: Esc vuelve atrás · Ctrl+F busca · Ctrl+1…4 cambian de sección · Tab y las flechas mueven el foco, Intro abre. En el reproductor: Espacio pausa, ←/→ 10 s, ↑/↓ volumen, F pantalla completa, N siguiente episodio."
+                text: "Teclado: Esc vuelve atrás · Ctrl+F busca · Ctrl+1…5 cambian de sección · Tab y las flechas mueven el foco, Intro abre. En el reproductor: Espacio pausa, ←/→ 10 s, ↑/↓ volumen, F pantalla completa, N siguiente episodio."
             }
         }
         Item { Layout.preferredHeight: Tema.px(12) }

@@ -18,6 +18,7 @@ Interruptor 1.0 Interruptor.qml
 Main 1.0 Main.qml
 Pagina 1.0 Pagina.qml
 PaginaAjustes 1.0 PaginaAjustes.qml
+PaginaBiblioteca 1.0 PaginaBiblioteca.qml
 PaginaBuscar 1.0 PaginaBuscar.qml
 PaginaDescargas 1.0 PaginaDescargas.qml
 PaginaDescubrir 1.0 PaginaDescubrir.qml

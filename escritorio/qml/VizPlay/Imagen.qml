@@ -8,6 +8,7 @@ Item {
     property url source
     property int radio: Tema.radio
     property string alternativo: ""
+    property bool hueco: true          // el gris de mientras carga
     property int fillMode: Image.PreserveAspectCrop
     property int anchoFuente: 342
     readonly property bool lista: img.status === Image.Ready
@@ -16,7 +17,7 @@ Item {
         anchors.fill: parent
         radius: r.radio
         color: Tema.surface2
-        visible: !r.lista
+        visible: !r.lista && r.hueco
         Etiqueta {
             anchors.fill: parent
             anchors.margins: Tema.px(8)
@@ -51,7 +52,9 @@ Item {
     MultiEffect {
         anchors.fill: parent
         source: img
-        visible: r.lista
+        visible: opacity > 0
+        opacity: r.lista ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 220 } }
         maskEnabled: true
         maskSource: mascara
         maskThresholdMin: 0.5

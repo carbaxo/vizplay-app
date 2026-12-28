@@ -28,7 +28,9 @@ QtObject {
     signal irA(int pagina)
     // Un magnet que hay que añadir a mano: Descargas lo recoge (MagnetInbox)
     signal pegarMagnet(string magnet)
-    function pegarEnDescargas(m) { pegarMagnet(m); irA(2) }
+    function pegarEnDescargas(m) { pegarMagnet(m); irA(pagDescargas) }
+    readonly property int pagDescargas: 3
+    readonly property int pagAjustes: 4
 
     readonly property bool kids: st.sync && st.sync.kids === true
     readonly property bool rd: st.rd && st.rd.configured === true
@@ -39,7 +41,8 @@ QtObject {
         const t = {}, e = {}
         for (const p of (st.progress || [])) {
             if (!p.watched) continue
-            t[p.titleId] = true
+            // Una serie no está vista por haber visto un capítulo
+            if (p.type !== "series") t[p.titleId] = true
             e[p.key] = true
         }
         return { titulos: t, episodios: e }
@@ -66,6 +69,17 @@ QtObject {
         for (const p of (st.progress || [])) if (p.key === key) return p
         return null
     }
+
+    function clave(tmdbId, tipo, s, e) {
+        return tipo === "series" && s > 0 ? "series:" + tmdbId + ":" + s + ":" + (e || 1) : "movie:" + tmdbId
+    }
+    // Empezado y sin acabar (las mismas cuentas que watch_store.a_medias)
+    function aMedias(p) {
+        if (!p || p.position <= 20) return false
+        return p.duration > 0 ? p.position / p.duration < 0.9 : !p.watched
+    }
+    // Desde dónde seguir, en segundos (0 = desde el principio)
+    function reanudar(key) { const p = progresoDe(key); return aMedias(p) ? p.position : 0 }
 
     function llamar(tipo, args, cb) {
         const id = backend.pedir(tipo, JSON.stringify(args || {}))
