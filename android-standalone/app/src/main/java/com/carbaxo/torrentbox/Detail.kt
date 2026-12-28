@@ -110,7 +110,12 @@ fun DetailScreen(
         episodes = emptyList()
         if (series) Tmdb.episodes(title.tmdbId, s) { l, _ -> onMain { if (season == s) episodes = l ?: emptyList() } }
     }
-    LaunchedEffect(RealDebrid.token) { RealDebrid.refreshCached() }
+    LaunchedEffect(RealDebrid.token) { RealDebrid.refreshCached(); if (RealDebrid.configured) Speed.ensure() }
+
+    /** Lo que dura, para saber cuánta conexión pide cada enlace. */
+    fun minutes(s: Int?, e: Int?) =
+        if (!series) dt?.runtime ?: 0
+        else episodes.firstOrNull { season == s && it.episode == e }?.runtime ?: 0
 
     fun playCtx(s: Int?, e: Int?) = PlayCtx(
         title.tmdbId, title.type, s ?: -1, e ?: -1, dt?.title?.ifBlank { null } ?: title.title,
@@ -166,7 +171,7 @@ fun DetailScreen(
         prep = Prep("Buscando la mejor versión…")
         val have = links?.takeIf { it.season == s && it.episode == e && !it.loading }?.list
         cancel[0] = Sources.autoPlay(
-            title.type, title.title, title.tmdbId, imdb, s, e, have,
+            title.type, title.title, title.tmdbId, imdb, s, e, have, minutes(s, e),
             onStatus = { if (prep != null) prep = Prep(it) }
         ) { url, r, err ->
             if (prep == null) return@autoPlay
@@ -261,7 +266,7 @@ fun DetailScreen(
     }
     links?.let { l ->
         if (panel) LinksPanel(
-            title.title + (if (l.label.isNotBlank()) " · ${l.label}" else ""), l.list, l.loading, l.errors,
+            title.title + (if (l.label.isNotBlank()) " · ${l.label}" else ""), l.list, l.loading, l.errors, minutes(l.season, l.episode),
             onClose = { panel = false },
             onReload = { links = null; find(l.season, l.episode) },
             onDownload = { use(it, l.season, l.episode, true) }
@@ -298,6 +303,12 @@ fun DetailScreen(
                 progress = { prog.fraction }, color = Accent, trackColor = Surface2,
                 modifier = Modifier.fillMaxWidth().height(3.dp)
             )
+            Speed.sample?.let { s ->
+                Text(
+                    "Tu internet: ${SpeedRules.text(s.mbps)}  ·  irá bien hasta ${SpeedRules.best(s.mbps)}",
+                    style = MaterialTheme.typography.labelSmall, color = Muted
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!series) {
                     val n = links?.list?.size ?: 0
@@ -624,7 +635,7 @@ private fun <T> FilterMenu(options: List<Pair<T, String>>, selected: T, onSelect
  */
 @Composable
 private fun LinksPanel(
-    heading: String, all: List<Search.Result>, loading: Boolean, errors: List<String>,
+    heading: String, all: List<Search.Result>, loading: Boolean, errors: List<String>, minutes: Int,
     onClose: () -> Unit, onReload: () -> Unit, onDownload: (Search.Result) -> Unit, onPlay: (Search.Result) -> Unit
 ) {
     var lang by remember { mutableStateOf("mine") }
@@ -683,7 +694,7 @@ private fun LinksPanel(
             }
             LazyColumn(contentPadding = PaddingValues(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(shown.size, key = { "${shown[it].dedupKey}|$it" }) { i ->
-                    LinkRow(shown[i], shown[i].infoHash in cached, if (i == 0) first else null, { onDownload(shown[i]) }) { onPlay(shown[i]) }
+                    LinkRow(shown[i], shown[i].infoHash in cached, minutes, if (i == 0) first else null, { onDownload(shown[i]) }) { onPlay(shown[i]) }
                 }
             }
         }
@@ -691,7 +702,7 @@ private fun LinksPanel(
 }
 
 @Composable
-private fun LinkRow(r: Search.Result, instant: Boolean, focus: FocusRequester?, onDownload: () -> Unit, onPlay: () -> Unit) {
+private fun LinkRow(r: Search.Result, instant: Boolean, minutes: Int, focus: FocusRequester?, onDownload: () -> Unit, onPlay: () -> Unit) {
     Row(Modifier.fillMaxWidth().clip(NfShape).background(Surface1), verticalAlignment = Alignment.CenterVertically) {
         Row(
             Modifier.weight(1f).tvRow(NfShape, focusRequester = focus, onClick = onPlay).padding(10.dp),
@@ -712,6 +723,10 @@ private fun LinkRow(r: Search.Result, instant: Boolean, focus: FocusRequester?, 
                         if (r.pack) "pack" else null, r.engineLabel.ifBlank { null }
                     ).joinToString("  ·  "),
                     style = MaterialTheme.typography.labelSmall, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                val speed = Speed.sample?.mbps
+                if (speed != null && !SpeedRules.fits(SpeedRules.need(r, minutes), speed)) Text(
+                    "Puede pararse con tu internet", color = WarnAmber, style = MaterialTheme.typography.labelSmall
                 )
                 if (instant) Text("⚡ Al instante", color = OkGreen, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
             }

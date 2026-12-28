@@ -19,6 +19,7 @@ import { createRdDownloads, sanitizeFilename } from '../lib/rddownloads.js'
 import { Readable } from 'node:stream'
 import { choose, fits } from '../lib/packs.js'
 import * as history from '../lib/history.js'
+import * as speed from '../public/speed.js'
 
 let passed = 0
 const pending = []
@@ -557,6 +558,21 @@ t('reanuda una descarga interrumpida con Range', async () => {
   assert.equal(rdd.get('r1', 'u1').status, 'done')
   assert.equal(fs.readFileSync(dest, 'utf8'), content)
   assert.ok(ranges.includes('bytes=4-'))
+})
+
+console.log('velocidad')
+t('velocidad: elige lo que la conexión aguanta sin cambiar de idioma', () => {
+  const s = (name, quality, size, lang = 'es-ES') => ({ name, quality, size, lang })
+  const l = [s('uhd', '4K', '40 GB'), s('gordo', '1080p', '25 GB'), s('normal', '1080p', '5 GB'), s('ligero', '720p', '2 GB'), s('en', '720p', '2 GB', 'en'), s('Peli CAM', '720p', '1 GB')]
+  const names = (v) => speed.order(l, 120, v).map((x) => x.name)
+  assert.equal(names(500)[0], 'uhd')
+  assert.equal(names(15)[0], 'normal')
+  assert.equal(names(5)[0], 'ligero')
+  assert.equal(names(1)[0], 'ligero')
+  assert.equal(names(1)[4], 'en')
+  assert.equal(new Set(names(5)).size, 6)
+  assert.equal(speed.need({ quality: '1080p', size: '60 GB' }, 45), 8) // el pack entero
+  assert.deepEqual([3, 8, 20, 50].map(speed.best), ['480p', '720p', '1080p', '4K'])
 })
 
 Promise.allSettled(pending).then(() => {

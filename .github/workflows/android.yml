@@ -97,6 +97,7 @@ jobs:
           for f in glob.glob('app/build/test-results/testDebugUnitTest/*Capturas*.xml'):
               print(re.sub(r'(\n\s+at (?!com\.carbaxo).*)+', '', open(f).read())[:2500])
           PY
+          curl -s -o /dev/null -D - -H 'Origin: https://ejemplo.com' -w 'PRUEBA %{http_code} %{speed_download}\n' 'https://speed.cloudflare.com/__down?bytes=40000000' || true
           cat app/build/capturas/atasco-*.txt || true
           for f in app/build/capturas/*.jpg; do echo "IMG $(basename "$f")"; base64 -w 3000 "$f" | sed 's/^/B64 /'; done
 

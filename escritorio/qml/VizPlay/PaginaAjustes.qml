@@ -297,6 +297,25 @@ Item {
         // ====================================================== Reproducción
         Tarjeta {
             titulo: "Reproducción"
+            RowLayout {
+                readonly property var vel: App.st.velocidad || ({})
+                Layout.fillWidth: true
+                spacing: Tema.px(10)
+                Etiqueta {
+                    Layout.fillWidth: true
+                    text: parent.vel.midiendo ? "Midiendo tu internet…"
+                        : parent.vel.texto ? "Tu internet: " + parent.vel.texto + "  ·  irá bien hasta " + parent.vel.mejor
+                        : "Velocidad de internet"
+                }
+                Boton {
+                    text: "Medir"; tipo: "secundario"; enabled: !parent.vel.midiendo
+                    onClicked: App.llamar("velocidad", {}, m => { if (!m.ok || !m.data.ok) App.aviso("No se ha podido medir. Prueba otra vez.") })
+                }
+            }
+            Etiqueta {
+                Layout.fillWidth: true; secundario: true; estilo: "labelSmall"
+                text: "Al darle a Ver, la app elige sola el enlace que tu conexión aguanta, 1080p si puede."
+            }
             Etiqueta { text: "¿Con qué se abre el vídeo al pulsar Ver?"; secundario: true; estilo: "bodySmall" }
             Flow {
                 Layout.fillWidth: true

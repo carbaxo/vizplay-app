@@ -32,7 +32,7 @@ from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 
 from .nucleo import (downloads, fuentes, google_login, lang, links, motores, prefs, rd_engine,
-                     realdebrid, sync, tmdb, watch_store)
+                     realdebrid, sync, tmdb, velocidad, watch_store)
 from .nucleo import search as S
 
 log = logging.getLogger("vizplay.puente")
@@ -70,7 +70,7 @@ class Puente(QObject):
         self._timer.timeout.connect(self._publicar)
         self._cambio.connect(self._timer.start)
         self._vlc = _vlc()
-        for mod in (prefs, realdebrid, sync, watch_store, downloads):
+        for mod in (prefs, realdebrid, sync, watch_store, downloads, velocidad):
             mod.al_cambiar(self._cambio.emit)
         self._publicar()
 
@@ -104,6 +104,9 @@ class Puente(QObject):
                       "bigText": bool(prefs.get("bigText", False))},
             "langs": [{"code": i.code, "label": i.label, "flag": i.flag} for i in lang.ALL],
             "vlc": self._vlc,
+            "velocidad": {"midiendo": velocidad.midiendo,
+                          "texto": velocidad.texto(velocidad.ultima["mbps"]) if velocidad.ultima else "",
+                          "mejor": velocidad.mejor(velocidad.ultima["mbps"]) if velocidad.ultima else ""},
         }
         try:
             self._estado = json.dumps(st, ensure_ascii=False, default=str)
@@ -264,7 +267,14 @@ class Puente(QObject):
     def _p_ver(self, a, parcial):
         """El botón grande: busca y pone el mejor enlace que esté listo."""
         return fuentes.ver(a.get("title", ""), a.get("type", "movie"), int(a["tmdbId"]), a.get("imdb"),
-                           a.get("season"), a.get("episode"), lambda t: parcial({"estado": t}))
+                           a.get("season"), a.get("episode"), lambda t: parcial({"estado": t}),
+                           float(a.get("minutos") or 0))
+
+    def _p_velocidad(self, a, _):
+        """Mide internet; con `siHaceFalta`, solo si lo último ya es viejo."""
+        if a.get("siHaceFalta") and (velocidad.midiendo or velocidad.actual()):
+            return {}
+        return {"ok": velocidad.medir()[0] is not None}
 
     def _p_rdUnrestrict(self, a, _):
         return realdebrid.unrestrict(a["link"])

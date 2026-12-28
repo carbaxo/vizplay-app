@@ -36,6 +36,11 @@ const KIDS = () => !!(ACTIVE_PROFILE && ACTIVE_PROFILE.kids)
 // Reglas de lo visto, compartidas con el servidor y con la app (history.js)
 let H = null
 const historyReady = import('./history.js').then((m) => { H = m })
+// Velocidad de internet: decide qué enlace se pone (speed.js)
+let SP = null
+import('./speed.js').then((m) => { SP = m }).catch(() => {})
+let SPEED = null // { mbps, at }
+let speedJob = null
 // Películas vistas (wid = 'movie:123'). Una serie no se marca entera por haber
 // visto un capítulo: eso se ve capítulo a capítulo en su ficha.
 const watchedWids = () => new Set(MY.progress.filter((p) => p.watched && p.type !== 'series').map((p) => p.titleId))
@@ -941,6 +946,7 @@ function renderDetail (d) {
           ${d.tagline ? `<p class="detail-tagline">${escapeHtml(d.tagline)}</p>` : ''}
           <p class="detail-overview">${escapeHtml(d.overview || 'Sin descripción disponible.')}</p>
           <div id="detail-progress" class="detail-progress hidden"></div>
+          <p id="detail-speed" class="hint"></p>
           <div class="detail-actions">
             <button id="detail-play" class="btn-primary btn-big"></button>
             <button id="detail-fav" class="btn-ghost">${isFav ? '✓ En mi lista' : '＋ Mi lista'}</button>
@@ -967,6 +973,7 @@ function renderDetail (d) {
   `
 
   updatePlayButton()
+  if (RD.configured) checkSpeed()
   $('detail-play').addEventListener('click', () => playBest(d.type === 'series' ? DETAIL.point : undefined))
   const seenBtn = $('detail-watched')
   if (seenBtn) {
@@ -1149,17 +1156,47 @@ function renderEpisodes () {
 const lastKey = (d) => `tcv_last_${d.type}_${d.tmdbId}`
 let playToken = 0
 
-function rankStreams (streams, d) {
+const speedNow = () => (SPEED && Date.now() - SPEED.at < 30 * 60000 ? SPEED.mbps : null)
+if (navigator.connection) navigator.connection.addEventListener('change', () => { SPEED = null })
+
+/** Mide si hace falta y lo enseña en la ficha. */
+function checkSpeed () {
+  if (!SP) return Promise.resolve()
+  if (!speedNow() && !speedJob) {
+    speedJob = SP.measure().then((mbps) => { if (mbps) SPEED = { mbps, at: Date.now() } })
+      .finally(() => { speedJob = null; showSpeed() })
+  }
+  showSpeed()
+  return speedJob || Promise.resolve()
+}
+
+function showSpeed () {
+  const el = $('detail-speed')
+  const v = speedNow()
+  if (el) el.textContent = v ? `Tu internet: ${SP.text(v)} · irá bien hasta ${SP.best(v)}` : speedJob ? 'Midiendo tu internet…' : ''
+}
+
+function minutesOf (d, at) {
+  const ep = at && at.episode && (d.episodes || []).find((e) => e.episode === at.episode && (e.season === undefined || e.season === at.season))
+  return (at ? ep && ep.runtime : d.runtime) || (d.type === 'series' ? 45 : 110)
+}
+
+function rankStreams (streams, d, at) {
   let last = {}
   try { last = JSON.parse(localStorage.getItem(lastKey(d)) || '{}') } catch {}
   const pref = MY.settings.sourceLang || 'es-ES'
+  const speed = SP && speedNow()
+  const minutes = minutesOf(d, at)
   const score = (s) =>
     (last.hash && s.infoHash === last.hash ? 2000 : 0) +
     (s.lang === (last.lang || pref) ? 420 : s.lang === pref ? 400 : s.lang === 'multi' ? 200 : s.lang ? 0 : 60) +
     // 1080p antes que 4K: pesa la cuarta parte y el navegador puede con él
     ({ '1080p': 110, '720p': 90, '4K': 40, '480p': 30 }[s.quality] || 0) +
-    Math.min(60, Math.log2(1 + (s.seeders || 0)) * 8)
-  return [...streams].sort((a, b) => score(b) - score(a))
+    Math.min(60, Math.log2(1 + (s.seeders || 0)) * 8) +
+    (SP ? SP.bonus(SP.need(s, minutes), speed) : 0)
+  const sorted = [...streams].sort((a, b) => score(b) - score(a))
+  // Lo que no vaya a ir fluido pasa detrás, aunque sea el de la última vez
+  return speed ? SP.order(sorted, minutes, speed) : sorted
 }
 
 async function playBest (at) {
@@ -1175,10 +1212,13 @@ async function playBest (at) {
     const streams = await loadDetailSources(where)
     if (token !== playToken || DETAIL !== d) return
     if (!streams || !streams.length) throw new Error('No hay enlaces para esto ahora mismo.')
+    if (speedJob) say('Comprobando tu velocidad…')
+    await Promise.race([checkSpeed(), new Promise((resolve) => setTimeout(resolve, 4000))])
+    if (token !== playToken || DETAIL !== d) return
     const ctx = currentPlayCtx()
     const epCtx = EPISODE_CTX
     let waiting = null
-    for (const s of rankStreams(streams, d).slice(0, 6)) {
+    for (const s of rankStreams(streams, d, at).slice(0, 6)) {
       say('Preparando…')
       const r = await rdStream(s, where).catch((err) => ({ error: err.message }))
       if (token !== playToken || DETAIL !== d) return
@@ -1779,7 +1819,7 @@ $('player-next').addEventListener('click', async () => {
     const d = { type: 'series', tmdbId: next.tmdbId }
     const where = { season: next.season, episode: next.episode }
     let r = null
-    for (const s of rankStreams(data.streams, d).slice(0, 5)) {
+    for (const s of rankStreams(data.streams, d, where).slice(0, 5)) {
       r = await rdStream(s, where).catch(() => null)
       if (r && r.ready) { remember(d, s); break }
     }

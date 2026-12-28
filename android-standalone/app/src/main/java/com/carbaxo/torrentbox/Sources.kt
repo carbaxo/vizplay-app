@@ -72,14 +72,21 @@ object Sources {
     data class Last(val hash: String = "", val quality: String = "", val lang: String? = null)
 
     private val CAM = Regex("""\b(cam|camrip|hdcam|telesync|hdts|ts screener|screener|telecine)\b""")
+    private fun cam(r: Search.Result) = CAM.containsMatchIn(r.name.lowercase().replace('.', ' '))
 
     /**
      * Los enlaces del mejor al peor para darle al botón y que se vea. Pesa, por este
      * orden: que sea el mismo de la última vez, el idioma, que ya esté en la cuenta
      * (sale al instante) y la calidad. 1080p va por delante de 4K a propósito: pesa
      * la cuarta parte y se ve en cualquier tele y con cualquier wifi.
+     *
+     * Si se sabe la velocidad ([speed], en Mbps), lo que no vaya a ir fluido pasa
+     * detrás de lo que sí, aunque sea el de la última vez.
      */
-    fun rank(list: List<Search.Result>, order: List<String>, cached: Set<String>, last: Last?): List<Search.Result> {
+    fun rank(
+        list: List<Search.Result>, order: List<String>, cached: Set<String>, last: Last?,
+        speed: Double? = null, minutes: Int = 0
+    ): List<Search.Result> {
         fun score(r: Search.Result): Int {
             var n = 0
             if (last != null && last.hash.isNotBlank() && r.infoHash == last.hash) n += 2000
@@ -100,12 +107,18 @@ object Sources {
                 r.quality == "480p" -> 30
                 else -> 0
             }
-            if (CAM.containsMatchIn(r.name.lowercase().replace('.', ' '))) n -= 600
+            if (cam(r)) n -= 600
+            // Lo que va por cualquier wifi (también al enviarlo a la tele), y lo que va
+            // sobrado con la velocidad que hay: se notan menos los bajones
+            val need = SpeedRules.need(r, minutes)
+            if (need <= 12) n += 10
+            if (speed != null && need * 3 <= speed) n += 15
             if (r.pack) n -= 40
             n += when { r.seeders >= 50 -> 30; r.seeders >= 10 -> 20; r.seeders > 0 -> 10; else -> 0 }
             return n
         }
-        return list.sortedByDescending { score(it) }
+        val sorted = list.sortedByDescending { score(it) }
+        return if (speed == null) sorted else SpeedRules.order(sorted, minutes, speed) { cam(it) }
     }
 
     // ------------------------------------------------------------------
@@ -181,6 +194,13 @@ object Sources {
      * que uno funciona. Si el primero está bloqueado, viene comprimido o Real-Debrid
      * no lo tiene, pasa al siguiente solo, en vez de enseñar un error.
      *
+     * Antes de darlo por bueno mide a qué velocidad llega ESE vídeo. Si no da para
+     * verlo sin parones, busca otro más ligero en el mismo idioma; si no lo hay, pone
+     * el más ligero de los que han salido.
+     *
+     * @param minutes lo que dura, para saber cuánto pide cada enlace; 0 = no se sabe.
+     * @param measure falso mientras se está viendo algo: medir le quitaría la línea y
+     *   saldría una velocidad que no es. Se usa la última conocida.
      * @param have enlaces ya encontrados (la ficha abierta); null = buscarlos.
      * @param onStatus qué está haciendo, para pintarlo.
      * @param onDone (url, enlace, null) o (null, null, motivo). En el hilo principal.
@@ -188,7 +208,7 @@ object Sources {
      */
     fun autoPlay(
         type: String, title: String, tmdbId: Int, imdbId: String?, season: Int?, episode: Int?,
-        have: List<Search.Result>? = null,
+        have: List<Search.Result>? = null, minutes: Int = 0, measure: Boolean = true,
         onStatus: (String) -> Unit = {},
         onDone: (String?, Search.Result?, String?) -> Unit
     ): () -> Unit {
@@ -196,10 +216,17 @@ object Sources {
         var stopSearch: () -> Unit = {}
         val titleId = History.titleIdOf(tmdbId, type, season)
 
+        val mins = if (minutes > 0) minutes else if (type == "series") 45 else 110
+        /** El más ligero de los que funcionan pero van justos: (lo que pide, url, enlace). */
+        var spare: Triple<Double, String, Search.Result>? = null
+
+        fun play(url: String, r: Search.Result) { remember(titleId, r); onDone(url, r, null) }
+
         fun attempt(list: List<Search.Result>, i: Int, lastErr: String?) {
             if (!alive) return
             val r = list.getOrNull(i)
             if (r == null || i >= MAX_TRIES) {
+                spare?.let { (_, url, s) -> play(url, s); return }
                 onDone(null, null, lastErr ?: "No hay ningún enlace listo para ver. Elige uno de la lista.")
                 return
             }
@@ -208,7 +235,22 @@ object Sources {
                 main.post {
                     if (!alive) return@post
                     when (out) {
-                        is RdResolver.Out.Play -> { remember(titleId, r); onDone(out.url, r, null) }
+                        is RdResolver.Out.Play -> {
+                            if (!measure || Speed.current()?.real == true) return@post play(out.url, r)
+                            onStatus("Comprobando tu velocidad…")
+                            Speed.check(out.url) { s, bytes ->
+                                if (!alive) return@check
+                                val need = if (bytes > 0) SpeedRules.mbps(bytes, mins) else SpeedRules.need(r, mins)
+                                if (s == null || need * 1.2 <= s.mbps) return@check play(out.url, r)
+                                if (spare == null || need < spare!!.first) spare = Triple(need, out.url, r)
+                                val lighter = rank(
+                                    list.drop(i + 1).filter { it.lang == r.lang && !cam(it) && SpeedRules.need(it, mins) < need },
+                                    Prefs.languageOrder, RealDebrid.cachedHashes, null, s.mbps, mins
+                                )
+                                onStatus("Tu internet va a ${SpeedRules.text(s.mbps)}. Buscando una versión más ligera…")
+                                attempt(lighter, 0, null)
+                            }
+                        }
                         is RdResolver.Out.Fail -> attempt(list, i + 1, out.message)
                         else -> attempt(list, i + 1, lastErr)
                     }
@@ -218,7 +260,8 @@ object Sources {
 
         fun go(list: List<Search.Result>, errs: List<String>) {
             // No se cuela un enlace en un idioma que no se ha pedido mientras haya otro
-            val ranked = rank(list, Prefs.languageOrder, RealDebrid.cachedHashes, last(titleId))
+            val speed = Speed.current(if (measure) 30 * 60_000L else 6 * 3600_000L)?.mbps
+            val ranked = rank(list, Prefs.languageOrder, RealDebrid.cachedHashes, last(titleId), speed, mins)
             val mine = ranked.filter { it.lang == null || it.lang == "multi" || it.lang in Prefs.languageOrder }
             attempt(mine.ifEmpty { ranked }, 0, errs.firstOrNull() ?: if (list.isEmpty()) "No se han encontrado enlaces." else null)
         }
@@ -260,7 +303,7 @@ object Sources {
                         onDone(null, null, if (eps == null) "Sin conexión." else "No hay más capítulos por ahora.")
                         return@post
                     }
-                    cancel = autoPlay("series", c.name, c.tmdbId, imdb, n.first, n.second, onStatus = onStatus) { url, r, err ->
+                    cancel = autoPlay("series", c.name, c.tmdbId, imdb, n.first, n.second, measure = false, onStatus = onStatus) { url, r, err ->
                         if (url == null || r == null) onDone(null, null, err)
                         else onDone(url, c.copy(season = n.first, episode = n.second, resumeMs = 0L).withSource(r), null)
                     }

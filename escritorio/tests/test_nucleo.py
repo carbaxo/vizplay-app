@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 os.environ["VIZPLAY_DATA"] = tempfile.mkdtemp(prefix="vizplay-test-")
 
-from escritorio.nucleo import almacen, lang, links, motores, packs, prefs, realdebrid, sync, watch_store  # noqa: E402
+from escritorio.nucleo import almacen, fuentes, lang, links, motores, packs, prefs, realdebrid, sync, velocidad, watch_store  # noqa: E402
 from escritorio.nucleo import search as S  # noqa: E402
 
 prefs.init()
@@ -257,6 +257,46 @@ class PacksRd(unittest.TestCase):
     def test_carpeta_de_temporada(self):
         l = [{"id": n, "path": f"/Temporada {n}/05 - X.avi", "bytes": 1} for n in (1, 2)]
         self.assertEqual(packs.elegir(l, None, 2, 5), ("uno", l[1]))
+
+
+class Velocidad(unittest.TestCase):
+    ES = ["es-ES", "en"]
+
+    def setUp(self):
+        velocidad.ultima = None
+        def r(h, q, gb, idioma="es-ES", nombre=None):
+            return S.Result(nombre or f"Peli.{q}.mkv", h, 20, int(gb * 1e9), h, lang=idioma, quality=q)
+        self.lista = [r("uhd", "4K", 40), r("gordo", "1080p", 25), r("normal", "1080p", 5),
+                      r("ligero", "720p", 2), r("ingles", "720p", 2, "en"), r("cam", "720p", 1, nombre="Peli.CAM.mkv")]
+
+    def test_elige_lo_que_aguanta(self):
+        def primero(vel, ultimo=None):
+            return fuentes.ordenar(self.lista, self.ES, ultimo or {}, vel, 120)[0].info_hash
+        self.assertEqual([primero(v) for v in (300, 15, 5, 1)], ["normal", "normal", "ligero", "ligero"])
+        gordo = {"hash": "gordo", "lang": "es-ES", "quality": "1080p"}
+        self.assertEqual([primero(v, gordo) for v in (None, 200, 12)], ["gordo", "gordo", "normal"])
+
+    def _ver(self, vel, lista, **kw):
+        def buscar(*a):
+            a[-1](lista, True)
+        tam = {r.info_hash: r.size_bytes for r in lista}
+        with mock.patch.object(fuentes, "buscar", buscar), \
+                mock.patch.object(realdebrid, "configured", lambda: True), \
+                mock.patch.object(realdebrid, "stream_magnet", lambda m, *a, **k: {"url": m}), \
+                mock.patch.object(velocidad, "medir", side_effect=lambda u: (vel, tam[u])) as medir:
+            d = fuentes.ver("P", "movie", 990, None, None, None, minutos=120, **kw)
+        prefs.set("ultimos", {})
+        return d["url"], medir.call_count
+
+    def test_mide_con_el_video_y_baja_si_no_llega(self):
+        self.assertEqual(self._ver(100, self.lista)[0], "normal")
+        self.assertEqual(self._ver(4, self.lista)[0], "ligero")
+
+    def test_si_nada_va_fluido_pone_el_mas_ligero(self):
+        self.assertEqual(self._ver(1, self.lista[:3])[0], "normal")
+
+    def test_viendo_algo_no_se_mide(self):
+        self.assertEqual(self._ver(1, self.lista, medir=False)[1], 0)
 
 
 class Firestore(unittest.TestCase):

@@ -87,7 +87,7 @@ app.use((req, res, next) => {
     "style-src 'self' 'unsafe-inline'",
     // apis.google.com: lo carga el SDK de Firebase Auth para el popup de Google
     "script-src 'self' https://apis.google.com",
-    "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.googleapis.com",
+    "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.googleapis.com https://speed.cloudflare.com",
     "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
     "frame-ancestors 'self'"
   ].join('; '))

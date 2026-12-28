@@ -203,3 +203,56 @@ class CastPlanTest {
 
     @Test fun `capitulo siguiente`() = assertNull(History.nextEpisode(mapOf(1 to 3), 1, 3))
 }
+
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [34], application = android.app.Application::class)
+class SpeedTest {
+    private fun r(hash: String, q: String, gb: Double, lang: String? = "es-ES", name: String = "Peli.$q.mkv", pack: Boolean = false) =
+        Search.Result(name, hash, 20, (gb * 1e9).toLong(), "", lang, q, pack = pack)
+
+    private val uhd = r("uhd", "4K", 40.0)
+    private val gordo = r("gordo", "1080p", 25.0)
+    private val normal = r("normal", "1080p", 5.0)
+    private val ligero = r("ligero", "720p", 2.0)
+    private val ingles = r("ingles", "720p", 2.0, "en")
+    private val todos = listOf(uhd, gordo, normal, ligero, ingles)
+
+    private fun first(speed: Double?, last: Sources.Last? = null) =
+        Sources.rank(todos, listOf("es-ES", "en"), emptySet(), last, speed, 120).first().infoHash
+
+    @Test fun `con buena conexion sale 1080p y no 4K`() = assertEquals("normal", first(300.0))
+
+    @Test fun `sin saber la velocidad, un 1080p que no pese demasiado`() = assertEquals("normal", first(null))
+
+    @Test fun `el tamano manda sobre la resolucion`() = assertEquals("normal", first(15.0))
+
+    @Test fun `con poca conexion baja a 720p`() = assertEquals("ligero", first(5.0))
+
+    @Test fun `con muy poca, el mas ligero, pero sin cambiar de idioma`() = assertEquals("ligero", first(1.0))
+
+    @Test fun `el de la ultima vez no vale si hoy no llega la conexion`() {
+        val last = Sources.Last("gordo", "1080p", "es-ES")
+        assertEquals("gordo", first(200.0, last))
+        assertEquals("normal", first(12.0, last))
+        assertEquals("gordo", first(null, last))
+    }
+
+    @Test fun `una grabada en el cine no gana por pesar poco`() {
+        val cam = r("cam", "720p", 1.0, name = "Peli.CAM.720p.mkv")
+        assertEquals("gordo", Sources.rank(listOf(cam, gordo), listOf("es-ES"), emptySet(), null, 4.0, 120).first().infoHash)
+    }
+
+    @Test fun `el tamano de un pack entero no cuenta`() {
+        assertEquals(8.0, SpeedRules.need(r("p", "1080p", 60.0, pack = true), 45), 0.0)
+        assertEquals(8.0, SpeedRules.need(r("p", "1080p", 60.0), 45), 0.0)
+        assertEquals(5.55, SpeedRules.need(normal, 120), 0.01)
+    }
+
+    @Test fun `no se pierde ni se repite ningun enlace`() = assertEquals(
+        todos.map { it.infoHash }.toSet(),
+        Sources.rank(todos, listOf("es-ES"), emptySet(), null, 6.0, 120).map { it.infoHash }.also { assertEquals(5, it.size) }.toSet()
+    )
+
+    @Test fun `la calidad que se anuncia`() =
+        assertEquals(listOf("480p", "720p", "1080p", "4K"), listOf(3.0, 8.0, 20.0, 50.0).map { SpeedRules.best(it) })
+}

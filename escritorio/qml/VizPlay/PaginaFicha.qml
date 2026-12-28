@@ -62,6 +62,7 @@ Item {
                     if (p.tmdbId === ficha.titulo.tmdbId && p.season) { t = p.season; break }
                 ficha.temporada = t
             } else if (!ficha.serie) ficha.buscar(ficha.d.title, null, null)
+            if (App.rd) App.llamar("velocidad", { siHaceFalta: true }, m => {})
             if (ficha.titulo.verYa) ficha.ver(ficha.toca.s, ficha.toca.e, "")
         })
     }
@@ -141,7 +142,7 @@ Item {
         const n = ++intentoVer
         ctxVer = ctxDe(s, e, nombre)
         App.llamar("ver", { title: d.title || titulo.title, type: titulo.type, tmdbId: titulo.tmdbId, imdb: imdb || null,
-                            season: ctxVer.season, episode: ctxVer.episode }, function (m) {
+                            season: ctxVer.season, episode: ctxVer.episode, minutos: minutosDe(s, e) }, function (m) {
             if (n !== ficha.intentoVer) return            // cancelado
             if (m.ok && !m.fin) { ficha.viendo = m.data.estado; return }
             ficha.viendo = ""
@@ -150,6 +151,12 @@ Item {
             else if (r.pick) directo.preguntar(r.result, r.pick, false)
             else ficha.errorVer = r.error || "No se pudo preparar el vídeo."
         })
+    }
+    /** Lo que dura, para saber cuánta conexión pide cada enlace (0 = no se sabe). */
+    function minutosDe(s, e) {
+        if (!serie) return detalle && detalle.runtime || 0
+        const ep = s === temporada ? episodios.find(x => x.episode === e) : null
+        return ep && ep.runtime || 0
     }
     function cancelarVer() { intentoVer++; viendo = "" }
     function marcar(s, e, visto) {
@@ -314,6 +321,12 @@ Item {
                 Layout.fillWidth: true
                 text: !App.rd ? "Conecta Real-Debrid en Ajustes para poder ver." : ficha.errorVer
                 color: Tema.warn; estilo: "bodySmall"
+            }
+            Etiqueta {
+                readonly property var vel: App.st.velocidad || ({})
+                visible: App.rd && ficha.detalle !== null && text !== ""
+                text: vel.texto ? "Tu internet: " + vel.texto + "  ·  irá bien hasta " + vel.mejor : vel.midiendo ? "Midiendo tu internet…" : ""
+                secundario: true; estilo: "labelSmall"
             }
             // Solo pone los diálogos del botón grande (elegir archivo, espera…)
             Fuentes { id: directo; visible: false; titulo: ficha.d; construirCtx: () => Object.assign({}, ficha.ctxVer) }

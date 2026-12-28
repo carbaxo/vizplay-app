@@ -79,6 +79,7 @@ class MainActivity : AppCompatActivity() {
         Iptv.init(this)        // hace falta para la lista importada, que va a fichero
         Iptv.load()            // canales de TV (lista integrada o la del usuario)
         Sources.init(this)
+        Speed.init(this)
         WatchStore.init(this)
         RealDebrid.init(this)
         // Chromecast: sesión global, se elige la TV antes de abrir nada
@@ -964,6 +965,31 @@ fun SettingsScreen() {
         Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Surface1)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Reproducción", fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val s = Speed.sample
+                    var failed by remember { mutableStateOf(false) }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            when {
+                                Speed.measuring -> "Midiendo tu internet…"
+                                s != null -> "Tu internet: ${SpeedRules.text(s.mbps)}"
+                                failed -> "No se ha podido medir. Prueba otra vez."
+                                else -> "Velocidad de internet"
+                            },
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            (if (s != null) "Irá bien hasta ${SpeedRules.best(s.mbps)}. " else "") +
+                                "Al darle a Reproducir, la app elige sola el enlace que tu conexión aguanta, 1080p si puede.",
+                            color = Muted, style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { failed = false; Speed.test { failed = it == null } }, enabled = !Speed.measuring,
+                        shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)
+                    ) { Text("Medir") }
+                }
+                HorizontalDivider(color = Color(0x22FFFFFF), modifier = Modifier.padding(vertical = 4.dp))
                 Text("¿Con qué se abre el vídeo al pulsar Ver?", color = Muted, style = MaterialTheme.typography.bodySmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
