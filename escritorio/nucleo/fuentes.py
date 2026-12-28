@@ -110,6 +110,19 @@ def recordar(tipo: str, tmdb_id: int, r: dict) -> None:
     prefs.set("ultimos", dict(list(ult.items())[-200:]))
 
 
+def para_cambiar(items: list[S.Result], tipo: str, tmdb_id: int, minutos: float) -> list[dict]:
+    """La lista para cambiar de enlace a mano: los de tus idiomas primero, con el que
+    se está viendo señalado y los que tu conexión no aguanta avisados."""
+    ultimo = (prefs.get("ultimos") or {}).get(f"{tipo}:{tmdb_id}") or {}
+    orden = prefs.language_order()
+    act = velocidad.actual(6 * 3600)
+    vel = act and act["mbps"]
+    lista = ordenar(items, orden, {}, vel, minutos)
+    lista.sort(key=lambda r: not (r.lang is None or r.lang == "multi" or r.lang in orden))
+    return [{**r.to_dict(), "actual": r.info_hash == ultimo.get("hash"),
+             "justo": bool(vel) and not velocidad.cabe(velocidad.pide(r, minutos), vel)} for r in lista[:60]]
+
+
 def ver(title: str, tipo: str, tmdb_id: int, imdb: str | None, season: int | None, episode: int | None,
         estado: Callable[[str], None] = lambda t: None, minutos: float = 0, medir: bool = True) -> dict:
     """Darle a Ver y que se vea: busca y va probando los mejores enlaces hasta que

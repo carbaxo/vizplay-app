@@ -266,7 +266,7 @@ fun DetailScreen(
     }
     links?.let { l ->
         if (panel) LinksPanel(
-            title.title + (if (l.label.isNotBlank()) " · ${l.label}" else ""), l.list, l.loading, l.errors, minutes(l.season, l.episode),
+            title.title + (if (l.label.isNotBlank()) " · ${l.label}" else ""), l.list, l.loading, l.errors, minutes(l.season, l.episode), playCtx(l.season, l.episode).lastHash(),
             onClose = { panel = false },
             onReload = { links = null; find(l.season, l.episode) },
             onDownload = { use(it, l.season, l.episode, true) }
@@ -635,8 +635,8 @@ private fun <T> FilterMenu(options: List<Pair<T, String>>, selected: T, onSelect
  */
 @Composable
 private fun LinksPanel(
-    heading: String, all: List<Search.Result>, loading: Boolean, errors: List<String>, minutes: Int,
-    onClose: () -> Unit, onReload: () -> Unit, onDownload: (Search.Result) -> Unit, onPlay: (Search.Result) -> Unit
+    heading: String, all: List<Search.Result>, loading: Boolean, errors: List<String>, minutes: Int, current: String?,
+    onClose: () -> Unit, onReload: () -> Unit, onDownload: ((Search.Result) -> Unit)?, onPlay: (Search.Result) -> Unit
 ) {
     var lang by remember { mutableStateOf("mine") }
     var quality by remember { mutableStateOf("all") }
@@ -694,7 +694,10 @@ private fun LinksPanel(
             }
             LazyColumn(contentPadding = PaddingValues(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(shown.size, key = { "${shown[it].dedupKey}|$it" }) { i ->
-                    LinkRow(shown[i], shown[i].infoHash in cached, minutes, if (i == 0) first else null, { onDownload(shown[i]) }) { onPlay(shown[i]) }
+                    LinkRow(
+                        shown[i], shown[i].infoHash in cached, minutes, shown[i].infoHash == current,
+                        if (i == 0) first else null, onDownload?.let { d -> { d(shown[i]) } }
+                    ) { onPlay(shown[i]) }
                 }
             }
         }
@@ -702,7 +705,7 @@ private fun LinksPanel(
 }
 
 @Composable
-private fun LinkRow(r: Search.Result, instant: Boolean, minutes: Int, focus: FocusRequester?, onDownload: () -> Unit, onPlay: () -> Unit) {
+private fun LinkRow(r: Search.Result, instant: Boolean, minutes: Int, current: Boolean, focus: FocusRequester?, onDownload: (() -> Unit)?, onPlay: () -> Unit) {
     Row(Modifier.fillMaxWidth().clip(NfShape).background(Surface1), verticalAlignment = Alignment.CenterVertically) {
         Row(
             Modifier.weight(1f).tvRow(NfShape, focusRequester = focus, onClick = onPlay).padding(10.dp),
@@ -724,6 +727,7 @@ private fun LinkRow(r: Search.Result, instant: Boolean, minutes: Int, focus: Foc
                     ).joinToString("  ·  "),
                     style = MaterialTheme.typography.labelSmall, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
+                if (current) Text("El último que has visto", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                 val speed = Speed.sample?.mbps
                 if (speed != null && !SpeedRules.fits(SpeedRules.need(r, minutes), speed)) Text(
                     "Puede pararse con tu internet", color = WarnAmber, style = MaterialTheme.typography.labelSmall
@@ -731,8 +735,66 @@ private fun LinkRow(r: Search.Result, instant: Boolean, minutes: Int, focus: Foc
                 if (instant) Text("⚡ Al instante", color = OkGreen, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
             }
         }
-        IconButton(onClick = onDownload, modifier = Modifier.tvFocusRing(RoundedCornerShape(50))) {
+        if (onDownload != null) IconButton(onClick = onDownload, modifier = Modifier.tvFocusRing(RoundedCornerShape(50))) {
             Icon(Icons.Filled.Download, "Descargar", tint = Muted)
+        }
+    }
+}
+
+private fun PlayCtx.lastHash(): String? =
+    Sources.last(History.titleIdOf(tmdbId, type, season.takeIf { it > 0 }))?.hash
+
+/**
+ * Cambiar de enlace con algo ya puesto, aquí o en la tele: busca los de ESE capítulo,
+ * se elige uno y [onUrl] lo pone por donde iba.
+ *
+ * @param minutes lo que dura lo que se está viendo; 0 = no se sabe.
+ */
+@Composable
+fun ChangeLink(c: PlayCtx, minutes: Int, onClose: () -> Unit, onUrl: (String, PlayCtx) -> Unit) {
+    val s = c.season.takeIf { it > 0 }
+    val e = c.episode.takeIf { it > 0 }
+    val links = remember { FoundLinks(s, e, if (e != null) "T$s E$e" else "") }
+    val current = remember { c.lastHash() }
+    var retry by remember { mutableIntStateOf(0) }
+    var prep by remember { mutableStateOf<Prep?>(null) }
+    val alive = remember { booleanArrayOf(true) }
+    DisposableEffect(retry) {
+        links.loading = true
+        var on = true
+        var stop: () -> Unit = {}
+        RealDebrid.refreshCached()
+        Tmdb.imdbId(c.type, c.tmdbId) { id ->
+            onMain {
+                if (on) stop = Sources.search(c.type, c.name, id, s, e) { list, done, errs ->
+                    links.list = list; links.loading = !done; links.errors = errs
+                }
+            }
+        }
+        onDispose { on = false; stop() }
+    }
+    DisposableEffect(Unit) { onDispose { alive[0] = false } }
+
+    prep?.let { p -> PrepDialog(p, onClose = { prep = null }, onLinks = null, onDownloads = {}, onRetryRd = null) }
+    LinksPanel(
+        "Cambiar de enlace" + (if (e != null) " · T$s E$e" else ""), links.list, links.loading, links.errors,
+        minutes, current, onClose = onClose, onReload = { retry++ }, onDownload = null
+    ) { r ->
+        val mine = Prep("Cambiando de enlace…")
+        prep = mine
+        RealDebrid.resolve(r.magnet, r.fileIdx, s, e, quick = true) { out ->
+            onMain {
+                if (!alive[0] || prep !== mine) return@onMain     // cancelado
+                when (out) {
+                    is RdResolver.Out.Play -> {
+                        Sources.remember(History.titleIdOf(c.tmdbId, c.type, s), r)
+                        onUrl(out.url, c.withSource(r))
+                    }
+                    is RdResolver.Out.Wait -> prep = Prep("", error = "Real-Debrid todavía no tiene ese. Prueba otro: los que ponen «Al instante» salen seguro.")
+                    is RdResolver.Out.Pick -> prep = Prep("", error = "Ese trae varios vídeos y no está claro cuál es. Prueba otro.")
+                    is RdResolver.Out.Fail -> prep = Prep("", error = out.message)
+                }
+            }
         }
     }
 }

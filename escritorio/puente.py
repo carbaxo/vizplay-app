@@ -257,6 +257,15 @@ class Puente(QObject):
         realdebrid.refresh_cached()
         return {"error": err}
 
+    def _p_cambiar(self, a, parcial):
+        """Los enlaces de lo que se está viendo, del mejor al peor, para poner otro."""
+        tipo, tid = a.get("type", "movie"), int(a["tmdbId"])
+        realdebrid.refresh_cached()
+        err = fuentes.buscar(a.get("title", ""), tipo, tmdb.imdb_id(tipo, tid), a.get("season"), a.get("episode"),
+                             lambda lst, fin: parcial({"items": fuentes.para_cambiar(
+                                 lst, tipo, tid, float(a.get("minutos") or 0)), "fin": fin}))
+        return {"error": err}
+
     # ---- Real-Debrid
     def _p_rdStream(self, a, _):
         d = realdebrid.stream_magnet(a["magnet"], a.get("fileIdx"), a.get("season"), a.get("episode"), a.get("fileId"))

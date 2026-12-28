@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
  * El mando de la tele: qué se está viendo, pausa, saltos y siguiente capítulo. Se
  * puede salir y elegir otra cosa sin desconectar.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CastScreen(onClose: () -> Unit) {
     val cp = CastManager.player
@@ -43,6 +44,12 @@ fun CastScreen(onClose: () -> Unit) {
         }
     }
     BackHandler { onClose() }
+    var change by remember { mutableStateOf(false) }
+    if (change) ChangeLink(CastManager.playCtx, (dur / 60_000).toInt(), onClose = { change = false }) { url, c ->
+        change = false
+        // Por donde iba; si no llegó a arrancar, por donde tenía que empezar
+        CastManager.castUrl(url, c.copy(resumeMs = if (pos > 5000) pos else c.resumeMs))
+    }
 
     fun seek(ms: Long) = runCatching { cp?.seekTo(ms.coerceIn(0L, if (dur > 0) dur else Long.MAX_VALUE)) }
 
@@ -98,10 +105,14 @@ fun CastScreen(onClose: () -> Unit) {
             ) { Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pausa" else "Reproducir", Modifier.size(40.dp)) }
             IconButton(onClick = { seek(pos + 10_000) }, modifier = Modifier.size(56.dp)) { Icon(Icons.Filled.Forward10, "Adelante 10 segundos", Modifier.size(34.dp)) }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
             if (CastManager.playCtx.episode > 0) OutlinedButton(onClick = { CastManager.next() }, shape = NfShape) {
                 Icon(Icons.Filled.SkipNext, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Siguiente")
             }
+            if (CastManager.playCtx.tmdbId > 0) OutlinedButton(onClick = { change = true }, shape = NfShape) { Text("Cambiar enlace") }
             OutlinedButton(onClick = { CastManager.stop(); onClose() }, shape = NfShape) { Text("Parar") }
             OutlinedButton(onClick = { CastManager.disconnect(); onClose() }, shape = NfShape) { Text("Desconectar") }
         }

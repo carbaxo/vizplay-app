@@ -151,6 +151,7 @@ Rectangle {
                         rep.salir()
                     }
                 }
+                Boton { visible: rep.ctx.tmdbId > 0 && App.rd; text: "Cambiar enlace"; onClicked: rep.cambiarEnlace() }
                 Boton { text: "Reintentar"; tipo: "secundario"; onClicked: { rep.error = ""; const u = mp.source; mp.source = ""; mp.source = u; mp.play() } }
                 Boton { text: "Cerrar"; tipo: "texto"; onClicked: rep.salir() }
             }
@@ -289,6 +290,11 @@ Rectangle {
                         cargando: rep.buscandoSiguiente
                         enabled: !rep.buscandoSiguiente
                         onClicked: rep.siguiente()
+                    }
+                    Boton {
+                        visible: rep.ctx.tmdbId > 0 && App.rd
+                        text: "Cambiar enlace"; icono: "enlace"; tipo: "texto"
+                        onClicked: rep.cambiarEnlace()
                     }
                     BotonRedondo {
                         texto: rep.velocidades[rep.velIdx] + "×"
@@ -451,6 +457,114 @@ Rectangle {
         App.llamar("nextEpisode", { tmdbId: ctx.tmdbId, title: ctx.name, season: ctx.season, episode: ctx.episode },
                    m => { if (rep.ctx.url === deEste) cb(m.ok ? m.data : { error: m.error }) })
     }
+    // Cambiar de enlace sin perder el minuto
+    property var enlaces: []
+    property bool buscandoEnlaces: false
+    property string poniendo: ""       // el que se está pidiendo
+    property string errorEnlace: ""
+    property int intentoEnlace: 0
+    property bool seguir: false
+    function cambiarEnlace() {
+        const n = ++intentoEnlace
+        enlaces = []; buscandoEnlaces = true; poniendo = ""; errorEnlace = ""
+        seguir = mp.playbackState === MediaPlayer.PlayingState
+        mp.pause()
+        ventanaEnlaces.open()
+        App.llamar("cambiar", { tmdbId: ctx.tmdbId, type: ctx.type, title: ctx.name, season: ctx.season, episode: ctx.episode,
+                                minutos: mp.duration > 0 ? mp.duration / 60000 : 0 }, function (m) {
+            if (n !== rep.intentoEnlace) return
+            if (m.ok && !m.fin) { rep.enlaces = m.data.items; return }
+            rep.buscandoEnlaces = false
+            if (!m.ok || m.data.error) rep.errorEnlace = m.ok ? m.data.error : m.error
+        })
+    }
+    function ponerEnlace(r) {
+        const n = intentoEnlace
+        poniendo = r.infoHash; errorEnlace = ""
+        App.llamar("rdStream", { magnet: r.magnet, fileIdx: r.fileIdx, season: ctx.season, episode: ctx.episode,
+                                 type: ctx.type, tmdbId: ctx.tmdbId, result: r }, function (m) {
+            if (n !== rep.intentoEnlace || rep.poniendo !== r.infoHash) return
+            rep.poniendo = ""
+            const d = m.ok ? m.data : { error: m.error }
+            if (!d.url) {
+                rep.errorEnlace = d.pick ? "Ese trae varios vídeos y no está claro cuál es. Prueba otro."
+                    : d.progress !== undefined ? "Real-Debrid todavía no tiene ese. Prueba otro: los que ponen «Al instante» salen seguro."
+                    : d.error || "Ese enlace no funciona. Prueba otro."
+                return
+            }
+            // Si el anterior no llegó a arrancar, vale por donde tenía que empezar
+            const t = mp.position > 5000 ? mp.position / 1000 : rep.ctx.resume || 0
+            rep.guardar()
+            rep.seguir = false
+            ventanaEnlaces.close()
+            rep.reanudado = false
+            rep.error = ""
+            rep.ctx = Object.assign({}, rep.ctx, { url: d.url, resume: t })
+            mp.play()
+            rep.forceActiveFocus()
+        })
+    }
+    Dialogo {
+        id: ventanaEnlaces
+        titulo: "Cambiar de enlace"
+        ancho: Tema.px(760)
+        onClosed: { rep.intentoEnlace++; if (rep.seguir) mp.play(); rep.forceActiveFocus() }
+        Etiqueta {
+            Layout.fillWidth: true
+            visible: text !== ""
+            text: rep.errorEnlace !== "" ? rep.errorEnlace : rep.buscandoEnlaces ? "Buscando enlaces…"
+                : rep.enlaces.length === 0 ? "No se han encontrado enlaces." : ""
+            color: rep.errorEnlace !== "" ? Tema.warn : Tema.muted; estilo: "bodySmall"
+        }
+        ListView {
+            id: listaEnlaces
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(contentHeight, rep.height * 0.55)
+            clip: true
+            spacing: Tema.px(6)
+            model: rep.enlaces
+            ScrollBar.vertical: BarraScroll {}
+            delegate: Rectangle {
+                id: fila
+                required property var modelData
+                required property int index
+                width: listaEnlaces.width - Tema.px(12)
+                height: textos.implicitHeight + Tema.px(18)
+                radius: Tema.px(6)
+                color: zona.containsMouse || activeFocus ? Tema.surface2 : "#202020"
+                border.color: activeFocus ? "white" : "transparent"
+                border.width: 2
+                activeFocusOnTab: true
+                Keys.onReturnPressed: rep.ponerEnlace(modelData)
+                ColumnLayout {
+                    id: textos
+                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: Tema.px(12) }
+                    spacing: Tema.px(3)
+                    Etiqueta { Layout.fillWidth: true; text: fila.modelData.name; estilo: "bodySmall"; maximumLineCount: 2 }
+                    Etiqueta {
+                        Layout.fillWidth: true; estilo: "labelSmall"
+                        secundario: !fila.modelData.justo
+                        color: fila.modelData.justo ? Tema.warn : Tema.muted
+                        text: [rep.poniendo === fila.modelData.infoHash ? "Preparando…" : "",
+                               fila.modelData.actual ? "Viendo ahora" : "",
+                               fila.modelData.quality === "Unknown" ? "" : fila.modelData.quality, fila.modelData.langLabel || "",
+                               fila.modelData.sizeBytes > 0 ? fila.modelData.size : "",
+                               App.enRd(fila.modelData.infoHash) ? "⚡ Al instante" : "",
+                               fila.modelData.justo ? "puede pararse con tu internet" : ""].filter(x => x).join("  ·  ")
+                    }
+                }
+                MouseArea {
+                    id: zona
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: rep.ponerEnlace(fila.modelData)
+                }
+            }
+        }
+        pie: Boton { text: "Cerrar"; tipo: "texto"; onClicked: ventanaEnlaces.close() }
+    }
+
     function siguiente() {
         if (!esSerie || buscandoSiguiente) return
         guardar(true)   // deja el actual registrado

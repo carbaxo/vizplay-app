@@ -23,6 +23,10 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ComposeView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -72,6 +76,10 @@ class PlayerActivity : AppCompatActivity() {
     private var cancelNext: () -> Unit = {}
 
     private var retries = 0
+
+    /** Abierta la lista para cambiar de enlace. */
+    private var changing by mutableStateOf(false)
+    private var resumeAfter = false
 
     private val pickSubtitle = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -183,6 +191,7 @@ class PlayerActivity : AppCompatActivity() {
         topBar.addView(titleView, LinearLayout.LayoutParams(0, -2, 1f))
         fun add(v: View) = topBar.addView(v, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
         if (c.type == "series" && c.episode > 0) add(button("Siguiente capítulo") { goNext() })
+        if (c.tmdbId > 0 && RealDebrid.configured) add(button("Cambiar enlace") { openLinks() })
         if (!Tv.isTv) add(button("Subtítulo de archivo") { runCatching { pickSubtitle.launch(arrayOf("*/*")) } })
         if (ExternalPlayer.vlcInstalled(this)) add(button("VLC") { openInVlc() })
         if (!Tv.isTv) runCatching {
@@ -210,6 +219,14 @@ class PlayerActivity : AppCompatActivity() {
         root.addView(nextCard, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
             bottomMargin = dp(96); marginEnd = dp(28)
         })
+        // La lista de enlaces es una ventana aparte: esto solo la aloja
+        root.addView(ComposeView(this).apply {
+            setContent {
+                if (changing) VizTheme {
+                    ChangeLink(c, ((player?.duration ?: 0L) / 60_000).toInt().coerceAtLeast(0), onClose = { closeLinks() }) { u, x -> changeTo(u, x) }
+                }
+            }
+        }, FrameLayout.LayoutParams(1, 1))
         setContentView(root)
         showTitle()
     }
@@ -287,6 +304,33 @@ class PlayerActivity : AppCompatActivity() {
         p.playWhenReady = true
     }
 
+    private fun openLinks() {
+        // Parado mientras se elige: así no se pierde nada ni suena por detrás
+        resumeAfter = player?.playWhenReady ?: false
+        player?.playWhenReady = false
+        changing = true
+    }
+
+    private fun closeLinks() {
+        changing = false
+        if (resumeAfter) player?.playWhenReady = true
+        playerView.requestFocus()
+    }
+
+    /** Lo mismo, por donde iba, desde otro enlace. */
+    private fun changeTo(u: String, x: PlayCtx) {
+        val p = player ?: return
+        // Si el anterior falló antes de arrancar, vale por donde tenía que empezar
+        val pos = if (p.currentPosition > 5000) p.currentPosition else c.resumeMs
+        saveProgress()
+        changing = false
+        retries = 0
+        c = x.copy(resumeMs = pos)
+        play(u, pos)
+        playerView.requestFocus()
+        showToast("Enlace cambiado", 2000)
+    }
+
     /**
      * Un corte de red se arregla solo: se vuelve a pedir por donde iba. Lo demás se
      * explica y se ofrece una salida; antes la pantalla se quedaba en negro.
@@ -309,7 +353,10 @@ class PlayerActivity : AppCompatActivity() {
                 else "Este aparato no puede con el formato de este vídeo. Prueba otro enlace" +
                     if (ExternalPlayer.vlcInstalled(this)) " o ábrelo con VLC." else "."
             )
-            .setPositiveButton("Reintentar") { _, _ -> retries = 0; p.prepare(); p.playWhenReady = true }
+            .apply {
+                if (c.tmdbId > 0 && RealDebrid.configured) setPositiveButton("Cambiar enlace") { _, _ -> openLinks(); resumeAfter = false }
+                else setPositiveButton("Reintentar") { _, _ -> retries = 0; p.prepare(); p.playWhenReady = true }
+            }
             .setNegativeButton("Volver") { _, _ -> finish() }
             .apply { if (ExternalPlayer.vlcInstalled(this@PlayerActivity)) setNeutralButton("Abrir con VLC") { _, _ -> openInVlc() } }
             .show()

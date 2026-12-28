@@ -1836,6 +1836,57 @@ $('player-next').addEventListener('click', async () => {
   }
 })
 
+// Cambiar de enlace con el vídeo puesto: se elige otro y sigue por donde iba.
+$('player-links').addEventListener('click', async () => {
+  const now = PLAYING
+  if (!now) return
+  const where = now.episode > 0 ? { season: now.season, episode: now.episode } : {}
+  const d = { type: now.type, tmdbId: now.tmdbId }
+  const same = DETAIL && DETAIL.type === d.type && DETAIL.tmdbId === d.tmdbId ? DETAIL : null
+  const query = (PLAYING_EPISODE && PLAYING_EPISODE.query) || (same && (same.originalTitle || same.title)) || now.name
+  const btn = $('player-links')
+  const wasPlaying = !player.paused
+  btn.disabled = true
+  btn.textContent = 'Buscando…'
+  try {
+    const res = await api('/api/search?' + new URLSearchParams({ query, type: d.type, source: 'all', ...where }))
+    const data = await res.json()
+    if (PLAYING !== now) return
+    if (!res.ok || !data.success || !data.streams.length) throw new Error('No se han encontrado más enlaces.')
+    let last = {}
+    try { last = JSON.parse(localStorage.getItem(lastKey(d)) || '{}') } catch {}
+    const list = rankStreams(data.streams, same ? { ...same } : d, where.episode ? where : undefined).slice(0, 40)
+    player.pause()
+    const box = $('pick-overlay')
+    $('pick-list').innerHTML = list.map((s, i) =>
+      `<button class="pick-row" data-i="${i}"><span>${escapeHtml(s.name || s.title)}</span><small>${s.infoHash === last.hash ? 'Viendo ahora · ' : ''}${escapeHtml([s.quality, s.size].filter((x) => x && x !== 'Unknown').join(' · '))}</small></button>`).join('')
+    box.classList.remove('hidden')
+    $('pick-list').querySelector('button').focus()
+    $('pick-list').querySelectorAll('button').forEach((b) => b.addEventListener('click', async () => {
+      const s = list[Number(b.dataset.i)]
+      b.classList.add('loading')
+      try {
+        const r = await rdStream(s, where)
+        if (PLAYING !== now) return
+        if (!r.ready) { toast('Real-Debrid todavía no tiene ese. Prueba otro.', true); return }
+        remember(d, s)
+        const at = player.currentTime
+        saveProgress()
+        player.addEventListener('loadedmetadata', () => { try { player.currentTime = at } catch {} }, { once: true })
+        player.src = r.url
+        player.play().catch(() => {})
+        box.classList.add('hidden')
+      } catch (err) { toast(err.message, true) } finally { b.classList.remove('loading') }
+    }))
+  } catch (err) {
+    toast(err.message, true)
+    if (wasPlaying) player.play().catch(() => {})
+  } finally {
+    btn.disabled = false
+    btn.textContent = 'Cambiar enlace'
+  }
+})
+
 // Reproducción de la URL directa de Real-Debrid. `ctx` identifica el título
 // para guardar el progreso ("continuar viendo" y "visto").
 function openPlayerDirect (url, title, note, ctx) {
@@ -1855,6 +1906,7 @@ function openPlayerDirect (url, title, note, ctx) {
         poster: ctx.poster || null
       }
     : null
+  $('player-links').classList.toggle('hidden', !PLAYING || !RD.configured)
   lastProgressSave = Date.now()
 
   // Reanudar donde se quedó (ignora posiciones triviales o ya "vistas")

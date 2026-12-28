@@ -67,6 +67,11 @@ import coil.compose.AsyncImage
 private val mainHandler = Handler(Looper.getMainLooper())
 private fun onMain(block: () -> Unit) = mainHandler.post(block)
 
+/** El aspecto de la app, también para lo que se pinta encima del reproductor. */
+@Composable
+fun VizTheme(content: @Composable () -> Unit) =
+    MaterialTheme(colorScheme = vizColorScheme(), typography = vizTypography(Tv.isTv), content = content)
+
 // AppCompatActivity: el diálogo "emitir a…" de Chromecast lo exige
 class MainActivity : AppCompatActivity() {
 
@@ -103,10 +108,7 @@ class MainActivity : AppCompatActivity() {
         addOnNewIntentListener { handleIncoming(it) }
 
         setContent {
-            MaterialTheme(
-                colorScheme = vizColorScheme(),
-                typography = vizTypography(Tv.isTv)
-            ) {
+            VizTheme {
                 Surface(Modifier.fillMaxSize(), color = Bg) {
                     AppScreen(
                         onPlayUrl = { url, c -> startActivity(playerIntent(c).putExtra("url", url)) }
