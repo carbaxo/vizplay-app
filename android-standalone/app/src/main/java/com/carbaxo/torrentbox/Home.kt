@@ -280,8 +280,9 @@ fun DiscoverScreen(
     }
 
     if (Tv.isTv) Column(Modifier.fillMaxSize().then(enter)) {
-        TvHero(hero, Modifier.fillMaxWidth().weight(0.42f))
-        rowsList(Modifier.fillMaxWidth().weight(0.58f))
+        // Caben enteros el selector y la primera fila: al encender no tiene que desplazarse
+        TvHero(hero, Modifier.fillMaxWidth().weight(0.33f))
+        rowsList(Modifier.fillMaxWidth().weight(0.67f))
     } else rowsList(Modifier.fillMaxSize())
 }
 
