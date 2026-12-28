@@ -24,6 +24,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -73,6 +74,9 @@ class DescubrirState {
     /** Lo ya cargado de «Ver más», para volver de una ficha al mismo sitio. */
     var ampliada: BrowseState? = null
     fun fila(name: String) = filas.getOrPut(name) { LazyListState() }
+    private val focos = HashMap<String, RowFocus>()
+    /** La carátula de cada fila en la que estaba el mando. */
+    fun foco(name: String) = focos.getOrPut(name) { RowFocus() }
 }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
@@ -151,7 +155,7 @@ fun DiscoverScreen(
         Column(Modifier.padding(top = 14.dp)) {
             SectionTitle(name, Modifier.padding(horizontal = margin))
             LazyRow(
-                Modifier.tvRowFocus(),
+                Modifier.tvRowFocus(st.foco("$type|$name"), st.fila("$type|$name")),
                 state = st.fila("$type|$name"),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(horizontal = margin, vertical = 10.dp)
@@ -160,8 +164,8 @@ fun DiscoverScreen(
                     val t = items[i]
                     val k = "$name|${t.key}"
                     PosterCard(
-                        t, focus = focusFor(k),
-                        onFocus = { hero = t; st.hero = t; st.focusKey = k },
+                        t, Modifier.width(posterWidth()).focusRequester(st.foco("$type|$name").card(t.key)), focusFor(k),
+                        onFocus = { hero = t; st.hero = t; st.focusKey = k; st.foco("$type|$name").last = t.key },
                         onLong = { menu = t to null }
                     ) { st.focusKey = k; onOpen(OpenReq(t)) }
                 }
@@ -231,7 +235,7 @@ fun DiscoverScreen(
                 Column(Modifier.padding(top = 10.dp)) {
                     SectionTitle(CONT, Modifier.padding(horizontal = margin))
                     LazyRow(
-                        Modifier.tvRowFocus(),
+                        Modifier.tvRowFocus(st.foco("$type|$CONT"), st.fila("$type|$CONT")),
                         state = st.fila("$type|$CONT"),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         contentPadding = PaddingValues(horizontal = margin, vertical = 10.dp)
@@ -242,8 +246,8 @@ fun DiscoverScreen(
                             val t = Tmdb.Title(p.tmdbId, p.name, p.name, "", p.poster, 0.0, p.type)
                             val k = "$CONT|${p.titleId}"
                             ContinueCard(
-                                it, focus = focusFor(k),
-                                onFocus = { hero = t; st.hero = t; st.focusKey = k },
+                                it, Modifier.focusRequester(st.foco("$type|$CONT").card(p.titleId)), focusFor(k),
+                                onFocus = { hero = t; st.hero = t; st.focusKey = k; st.foco("$type|$CONT").last = p.titleId },
                                 onLong = { menu = t to it }
                             ) { st.focusKey = k; onOpen(OpenReq(t, it.season, it.episode, autoplay = true)) }
                         }

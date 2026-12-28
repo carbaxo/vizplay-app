@@ -15,6 +15,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -220,19 +222,23 @@ fun tvEnterFocus(key: Any?, wanted: FocusRequester?, ready: Boolean = true): Mod
 }
 
 /**
- * Una fila recuerda en qué carátula estabas al salir de ella y vuelve a la misma. Es lo que
- * hace `focusRestorer`, pero sin «sujetar» la fila en la lista: al cambiar de Películas a
- * Series la fila sujeta desaparecía y Compose cerraba la app al bajar con el mando.
+ * En qué carátula de una fila estaba el mando al salir de ella, para volver a la misma.
+ * Hace lo de `focusRestorer`, que sujeta la fila en la lista y cerraba la app al cambiar
+ * de Películas a Series y bajar.
  */
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-@Composable
-fun Modifier.tvRowFocus(): Modifier {
-    val row = remember { FocusRequester() }
-    return this
-        .focusRequester(row)
-        .focusProperties {
-            exit = { row.saveFocusedChild(); FocusRequester.Default }
-            enter = { if (row.restoreFocusedChild()) FocusRequester.Cancel else FocusRequester.Default }
-        }
-        .focusGroup()
+class RowFocus {
+    private val cards = HashMap<Any, FocusRequester>()
+    var last: Any? = null
+    fun card(key: Any) = cards.getOrPut(key) { FocusRequester() }
 }
+
+/** [row] solo manda si su carátula sigue a la vista en [state]; si no, entra por la más cercana. */
+@OptIn(ExperimentalComposeUiApi::class)
+fun Modifier.tvRowFocus(row: RowFocus, state: LazyListState): Modifier = this
+    .focusProperties {
+        enter = {
+            val k = row.last
+            if (k != null && state.layoutInfo.visibleItemsInfo.any { it.key == k }) row.card(k) else FocusRequester.Default
+        }
+    }
+    .focusGroup()

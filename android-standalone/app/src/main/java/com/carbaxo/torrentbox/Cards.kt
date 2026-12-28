@@ -163,6 +163,7 @@ fun minutesLeft(p: History.Prog): String {
 @Composable
 fun ContinueCard(
     it: History.Item,
+    modifier: Modifier = Modifier,
     focus: FocusRequester? = null,
     onFocus: () -> Unit = {},
     onLong: () -> Unit,
@@ -171,7 +172,7 @@ fun ContinueCard(
     val p = it.prog
     var focused by remember { mutableStateOf(false) }
     Column(
-        Modifier.width(posterWidth()).onFocusChanged { f -> focused = f.isFocused; if (f.isFocused) onFocus() }
+        modifier.width(posterWidth()).onFocusChanged { f -> focused = f.isFocused; if (f.isFocused) onFocus() }
             .tvCard(focus, onLong, onClick)
     ) {
         Box(Modifier.tvRing(focused, NfShape, 1.08f).fillMaxWidth().aspectRatio(2f / 3f).clip(NfShape)) {
