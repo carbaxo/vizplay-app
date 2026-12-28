@@ -81,6 +81,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        CrashLog.init(this)
         Tv.init(this)          // ¿estamos en una tele? cambia foco y navegación
         Prefs.init(this)
         Downloads.init(this)   // descargas propias (pausar/continuar)
@@ -1413,6 +1414,16 @@ fun SettingsScreen() {
         Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Surface1)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Actualizaciones", fontWeight = FontWeight.Bold)
+                var crash by remember { mutableStateOf(CrashLog.last()) }
+                var showCrash by remember { mutableStateOf(false) }
+                crash?.let { c ->
+                    Text("La app se cerró sola la última vez.", color = WarnAmber, style = MaterialTheme.typography.bodySmall)
+                    Row {
+                        TextButton(onClick = { showCrash = !showCrash }, modifier = Modifier.tvFocusRing()) { Text(if (showCrash) "Ocultar" else "Ver el motivo") }
+                        TextButton(onClick = { CrashLog.clear(); crash = null }, modifier = Modifier.tvFocusRing()) { Text("Borrar aviso") }
+                    }
+                    if (showCrash) Text(c, color = Muted, style = MaterialTheme.typography.labelSmall)
+                }
                 Text("Versión instalada: ${BuildConfig.VERSION_NAME} (build ${BuildConfig.CI_BUILD})",
                     style = MaterialTheme.typography.bodySmall, color = Muted)
                 val up = Update.available

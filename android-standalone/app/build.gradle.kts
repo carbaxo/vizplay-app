@@ -138,8 +138,9 @@ dependencies {
     // VLC). Es GPL v3, y su versión tiene que ser LA MISMA que la de media3.
     implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1")
 
-    // Chromecast (CastPlayer + botón de ruta) — el diálogo de Cast necesita AppCompat
-    implementation("androidx.media3:media3-cast:1.5.0")
+    // Chromecast — el diálogo de Cast necesita AppCompat. Sin media3-cast a propósito:
+    // su CastPlayer cierra la app con lo que no ha enviado él (ver CastManager)
+    implementation("com.google.android.gms:play-services-cast-framework:22.0.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.mediarouter:mediarouter:1.7.0")
 

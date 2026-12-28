@@ -9,15 +9,13 @@ import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.media3.cast.CastPlayer
-import androidx.media3.cast.SessionAvailabilityListener
-import androidx.media3.common.util.UnstableApi
 import com.google.android.gms.cast.HlsSegmentFormat
 import com.google.android.gms.cast.HlsVideoSegmentFormat
 import com.google.android.gms.cast.MediaError
 import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaLoadRequestData
 import com.google.android.gms.cast.MediaMetadata
+import com.google.android.gms.cast.MediaSeekOptions
 import com.google.android.gms.cast.MediaStatus
 import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastSession
@@ -32,23 +30,30 @@ import com.google.android.gms.common.images.WebImage
  *
  * QUÉ se manda lo decide [CastPlan]. Aquí se manda y, sobre todo, se VIGILA:
  *
- *  - Se habla con la tele con [RemoteMediaClient] y no con `CastPlayer.setMediaItem`.
- *    CastPlayer no avisa cuando la tele rechaza un vídeo, y la app solo se enteraba
- *    esperando veinte segundos a que no pasara nada. Así se sabe al instante y se
- *    prueba la siguiente versión.
+ *  - Se habla con la tele SOLO con [RemoteMediaClient], nunca con el `CastPlayer` de
+ *    media3. CastPlayer no avisa cuando la tele rechaza un vídeo y, peor, da por hecho
+ *    que todo lo que suena lo ha enviado él: en cuanto la tele contaba lo que tenía
+ *    puesto, CastPlayer no encontraba sus datos y CERRABA la app en el móvil.
  *  - Si se corta a mitad, se vuelve a poner sola por donde iba.
  *  - Por dónde va se apunta aquí, no en la pantalla del mando: antes, con la app en
  *    otra pestaña o el móvil bloqueado, no se guardaba nada.
  *  - Al acabar un capítulo pone el siguiente.
  */
-@UnstableApi
 object CastManager {
 
     private var castContext: CastContext? = null
 
-    /** Para el mando (posición, pausa, saltar). null si no hay Google Play Services. */
-    var player: CastPlayer? = null
-        private set
+    // ---- Para el mando ----
+    val positionMs: Long get() = runCatching { client?.approximateStreamPosition }.getOrNull() ?: 0L
+    val durationMs: Long get() = runCatching { client?.streamDuration }.getOrNull()?.coerceAtLeast(0L) ?: 0L
+    val playing: Boolean get() = runCatching { client?.isPlaying }.getOrNull() == true
+
+    fun toggle() { runCatching { client?.togglePlayback() } }
+
+    fun seek(ms: Long) {
+        val to = ms.coerceIn(0L, durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE)
+        runCatching { client?.seek(MediaSeekOptions.Builder().setPosition(to).build()) }
+    }
 
     // ---- Estado observable por la interfaz (Compose) ----
     var available by mutableStateOf(false); private set
@@ -127,15 +132,9 @@ object CastManager {
         runCatching {
             val cc = CastContext.getSharedInstance(context.applicationContext)
             castContext = cc
-            player = CastPlayer(cc).also { cp ->
-                cp.setSessionAvailabilityListener(object : SessionAvailabilityListener {
-                    override fun onCastSessionAvailable() = attach()
-                    override fun onCastSessionUnavailable() = detach()
-                })
-            }
             cc.sessionManager.addSessionManagerListener(sessions, CastSession::class.java)
             available = true
-            if (player?.isCastSessionAvailable == true) attach()
+            if (cc.sessionManager.currentCastSession?.isConnected == true) attach()
         }
     }
 
@@ -167,16 +166,16 @@ object CastManager {
 
     private val sessions = object : SessionManagerListener<CastSession> {
         override fun onSessionStarting(s: CastSession) { connecting = true; status = "Conectando con la tele…" }
-        override fun onSessionStarted(s: CastSession, id: String) { connecting = false; if (options.isEmpty()) status = "" }
+        override fun onSessionStarted(s: CastSession, id: String) { if (options.isEmpty()) status = ""; attach() }
         override fun onSessionStartFailed(s: CastSession, error: Int) {
             connecting = false
             status = "No se ha podido conectar con la tele. Comprueba que está encendida y en la misma wifi que el móvil."
         }
         override fun onSessionEnding(s: CastSession) {}
-        override fun onSessionEnded(s: CastSession, error: Int) { connecting = false }
+        override fun onSessionEnded(s: CastSession, error: Int) = detach()
         override fun onSessionResuming(s: CastSession, id: String) { connecting = true }
-        override fun onSessionResumed(s: CastSession, wasSuspended: Boolean) { connecting = false; if (started) status = "" }
-        override fun onSessionResumeFailed(s: CastSession, error: Int) { connecting = false }
+        override fun onSessionResumed(s: CastSession, wasSuspended: Boolean) { if (started || options.isEmpty()) status = ""; attach() }
+        override fun onSessionResumeFailed(s: CastSession, error: Int) = detach()
         // Microcorte de wifi: la tele sigue con el vídeo, no hay que hacer nada
         override fun onSessionSuspended(s: CastSession, reason: Int) { status = "Reconectando con la tele…" }
     }
@@ -193,7 +192,7 @@ object CastManager {
             // Descargado: la tele lo lee del móvil, que tiene que seguir encendido
             CastProxy.publish(url)
                 ?: return fail("El móvil tiene que estar en la misma wifi que la tele.")
-            warning = "Este vídeo sale del móvil: no lo apagues ni salgas de la wifi."
+            warning = "Este vídeo sale del móvil: deja VizPlay abierta y no salgas de la wifi."
             note("vídeo descargado en el móvil")
             options = listOf(CastPlan.Option(url, "video/mp4", CastPlan.Kind.ORIGINAL, viaPhone = true))
             return load(0)
@@ -313,7 +312,7 @@ object CastManager {
         val from = if (o.seekable) startMs else 0L
         warning = when {
             startMs > 60_000 && from == 0L -> "Esta versión solo se puede ver desde el principio."
-            o.viaPhone -> "El vídeo pasa por el móvil: no lo apagues ni salgas de la wifi."
+            o.viaPhone -> "El vídeo pasa por el móvil: deja VizPlay abierta y no salgas de la wifi."
             else -> planWarning
         }
         note("envío: ${o.label}")

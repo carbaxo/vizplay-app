@@ -28,7 +28,6 @@ import androidx.compose.ui.unit.dp
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CastScreen(onClose: () -> Unit) {
-    val cp = CastManager.player
     var pos by remember { mutableLongStateOf(0L) }
     var dur by remember { mutableLongStateOf(0L) }
     var playing by remember { mutableStateOf(false) }
@@ -38,9 +37,9 @@ fun CastScreen(onClose: () -> Unit) {
 
     LaunchedEffect(Unit) {
         while (true) {
-            pos = runCatching { cp?.currentPosition ?: 0L }.getOrDefault(0L)
-            dur = runCatching { cp?.duration ?: 0L }.getOrDefault(0L).coerceAtLeast(0L)
-            playing = runCatching { cp?.isPlaying == true }.getOrDefault(false)
+            pos = CastManager.positionMs
+            dur = CastManager.durationMs
+            playing = CastManager.playing
             kotlinx.coroutines.delay(500)
         }
     }
@@ -52,7 +51,7 @@ fun CastScreen(onClose: () -> Unit) {
         CastManager.castUrl(url, c.copy(resumeMs = if (pos > 5000) pos else c.resumeMs))
     }
 
-    fun seek(ms: Long) = runCatching { cp?.seekTo(ms.coerceIn(0L, if (dur > 0) dur else Long.MAX_VALUE)) }
+    fun seek(ms: Long) = CastManager.seek(ms)
 
     Column(
         Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState()).padding(20.dp),
@@ -106,7 +105,7 @@ fun CastScreen(onClose: () -> Unit) {
         Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { seek(pos - 10_000) }, modifier = Modifier.size(56.dp)) { Icon(Icons.Filled.Replay10, "Atrás 10 segundos", Modifier.size(34.dp)) }
             FilledIconButton(
-                onClick = { cp?.let { p -> runCatching { if (p.isPlaying) p.pause() else p.play() } } },
+                onClick = { CastManager.toggle() },
                 shape = CircleShape, modifier = Modifier.size(72.dp),
                 colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White, contentColor = Color.Black)
             ) { Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pausa" else "Reproducir", Modifier.size(40.dp)) }
