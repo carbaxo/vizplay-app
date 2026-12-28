@@ -98,13 +98,15 @@ abstract class Capturas {
         traza("FOTO $nombre")
         val v = a.window.decorView
         val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
-        v.draw(Canvas(b))
+        // Las imágenes no se piden hasta que se pinta: una pasada para pedirlas y otra ya con ellas
+        v.draw(Canvas(b)); espera(900); v.draw(Canvas(b))
         val f = File("build/capturas/$nombre.jpg").apply { parentFile!!.mkdirs() }
         f.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 80, it) }
     }
 
     protected fun tecla(k: Int, veces: Int = 1) = repeat(veces) {
-        a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, k))
+        val si = a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, k))
+        traza("FOTO tecla $k atendida=$si foco=${a.currentFocus?.javaClass?.simpleName}")
         a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, k))
         espera(700)
     }

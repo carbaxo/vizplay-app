@@ -208,10 +208,11 @@ fun tvEnterFocus(key: Any?, wanted: FocusRequester?, ready: Boolean = true): Mod
         var steady = 0
         for (i in 0 until 14) {
             delay(100)
+            println("RealImageLoader FOTO foco $key i=$i dentro=$inside vista=${view.hasFocus()} ventana=${view.hasWindowFocus()} tactil=${view.isInTouchMode} enfocable=${view.isFocusable}")
             if (inside) { if (++steady >= 5) break else continue }
             steady = 0
             if (!view.hasFocus()) view.requestFocus()
-            if (wanted != null) runCatching { wanted.requestFocus() }
+            if (wanted != null) runCatching { wanted.requestFocus() }.onFailure { println("RealImageLoader FOTO foco falla $it") }
             if (!inside && (wanted == null || i >= 4)) runCatching { all.requestFocus() }
         }
     }
