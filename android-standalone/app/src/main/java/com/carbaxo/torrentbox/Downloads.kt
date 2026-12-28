@@ -79,9 +79,17 @@ object Downloads {
         val ctx: PlayCtx = PlayCtx(),
         /** Qué archivo del torrent es, para pedir EL MISMO al renovar el enlace. */
         val fileIdx: Int? = null,
+        /** Ya se le ha pedido a WorkManager que la baje; si no, espera su turno. */
+        val sent: Boolean = false,
+        /** Ya se ha buscado de qué título es (solo los ficheros sin título). */
+        val looked: Boolean = false,
         /** Solo en memoria: bytes/s de la última medición. */
         val speed: Long = 0L
     ) {
+        /** Cómo se llama para una persona: «Breaking Bad · T1 E2». */
+        val label: String get() = DownloadRules.label(this)
+        /** Dice estar entera, pero es demasiado pequeña para ser un vídeo de verdad. */
+        val broken: Boolean get() = done && total < DownloadRules.TOO_SMALL
         val done: Boolean get() = state == DONE
         val running: Boolean get() = state == RUNNING
         val paused: Boolean get() = state == PAUSED
@@ -129,6 +137,7 @@ object Downloads {
         }
         save(force = true)
         publish()
+        pump(ctx)
     }
 
     private fun prefs() = appCtx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -158,7 +167,8 @@ object Downloads {
                                 season = o.optInt("season", -1), episode = o.optInt("episode", -1),
                                 name = o.optString("title"), poster = o.optString("poster").ifBlank { null }
                             ),
-                            fileIdx = o.optInt("fileIdx", -1).takeIf { it >= 0 }
+                            fileIdx = o.optInt("fileIdx", -1).takeIf { it >= 0 },
+                            sent = o.optBoolean("sent", true), looked = o.optBoolean("looked")
                         )
                     )
                 }
@@ -183,7 +193,7 @@ object Downloads {
                     .put("tmdbId", j.ctx.tmdbId).put("type", j.ctx.type)
                     .put("season", j.ctx.season).put("episode", j.ctx.episode)
                     .put("title", j.ctx.name).put("poster", j.ctx.poster ?: "")
-                    .put("fileIdx", j.fileIdx ?: -1)
+                    .put("fileIdx", j.fileIdx ?: -1).put("sent", j.sent).put("looked", j.looked)
             )
         }
         prefs()?.edit()?.putString(KEY, arr.toString())?.apply()
@@ -222,7 +232,7 @@ object Downloads {
         val knownNames = synchronized(jobs) { jobs.mapTo(HashSet()) { it.name } }
 
         fun adopt(name: String, target: String, size: Long) {
-            if (size <= 0 || !VIDEO_EXT.containsMatchIn(name)) return
+            if (size < DownloadRules.TOO_SMALL || !VIDEO_EXT.containsMatchIn(name)) return
             if (target in knownFiles || name in knownNames) return
             knownFiles.add(target); knownNames.add(name)
             synchronized(jobs) {
@@ -284,6 +294,13 @@ object Downloads {
         publish()
     }
 
+    /** La descarga de ESTE título o capítulo, si la hay. Observable: lo pinta la ficha. */
+    fun find(tmdbId: Int, type: String, season: Int?, episode: Int?): Job? =
+        if (tmdbId <= 0) null else list.lastOrNull {
+            !it.broken && it.ctx.tmdbId == tmdbId && it.ctx.type == type &&
+                it.ctx.season == (season ?: -1) && it.ctx.episode == (episode ?: -1)
+        }
+
     fun get(id: String): Job? = synchronized(jobs) { jobs.firstOrNull { it.id == id } }
 
     private fun edit(id: String, force: Boolean = true, block: (Job) -> Job) {
@@ -325,7 +342,7 @@ object Downloads {
             )
         }
         save(force = true); publish()
-        start(ctx, id)
+        pump(ctx)
         return id
     }
 
@@ -427,6 +444,18 @@ object Downloads {
         return Writer(listOf(raf), raf.channel)
     }
 
+    /** Un trozo de lo que hay en disco. */
+    internal fun read(ctx: Context, target: String, at: Long, n: Int): ByteArray {
+        val ins = if (isDoc(target)) ctx.contentResolver.openFileDescriptor(android.net.Uri.parse(target), "r")!!
+            .let { android.os.ParcelFileDescriptor.AutoCloseInputStream(it) } else java.io.FileInputStream(File(target))
+        return ins.use {
+            it.channel.position(at)
+            val bb = java.nio.ByteBuffer.allocate(n)
+            while (bb.hasRemaining() && it.channel.read(bb) >= 0) Unit
+            bb.array()
+        }
+    }
+
     /** Nombre legible de la carpeta de descargas, para Ajustes. */
     fun folderLabel(): String {
         val tree = Prefs.downloadTree
@@ -445,13 +474,29 @@ object Downloads {
 
     private fun workName(id: String) = "dl-$id"
 
-    fun start(ctx: Context, id: String) {
+    /**
+     * Empieza las que toquen. Bajan de dos en dos y las demás esperan en cola: una temporada
+     * entera a la vez iría a trompicones y no se acabaría ningún capítulo hasta el final.
+     */
+    fun pump(ctx: Context) {
+        while (true) {
+            val next = synchronized(jobs) {
+                if (jobs.count { it.running || (it.state == QUEUED && it.sent) } >= AT_ONCE) return
+                jobs.firstOrNull { it.state == QUEUED && !it.sent }
+            } ?: return
+            edit(next.id) { it.copy(sent = true) }
+            start(ctx, next.id)
+        }
+    }
+    private const val AT_ONCE = 2
+
+    private fun start(ctx: Context, id: String) {
         val job = get(id) ?: return
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(if (Prefs.downloadOverMobile) NetworkType.CONNECTED else NetworkType.UNMETERED)
             .build()
         val req = OneTimeWorkRequestBuilder<DownloadWorker>()
-            .setInputData(workDataOf("id" to id, "name" to job.name))
+            .setInputData(workDataOf("id" to id, "name" to job.label))
             .setConstraints(constraints)
             .build()
         WorkManager.getInstance(ctx.applicationContext)
@@ -462,12 +507,13 @@ object Downloads {
     fun pause(ctx: Context, id: String) {
         edit(id) { it.copy(state = PAUSED, speed = 0L) }
         WorkManager.getInstance(ctx.applicationContext).cancelUniqueWork(workName(id))
+        pump(ctx)
     }
 
     /** Continúa desde el byte donde se quedó (o reintenta si había fallado). */
     fun resume(ctx: Context, id: String) {
-        edit(id) { it.copy(state = QUEUED, error = "") }
-        start(ctx, id)
+        edit(id) { it.copy(state = QUEUED, error = "", sent = false) }
+        pump(ctx)
     }
 
     fun remove(ctx: Context, id: String) {
@@ -476,6 +522,7 @@ object Downloads {
         job?.let { deleteTarget(ctx, it.file) }
         synchronized(jobs) { jobs.removeAll { it.id == id } }
         save(force = true); publish()
+        pump(ctx)
     }
 
     /** Uri para reproducir: content:// vía FileProvider, que VLC también acepta. */
@@ -498,11 +545,18 @@ object Downloads {
     internal fun mark(id: String, state: String, error: String = "") =
         edit(id) { it.copy(state = state, error = error, speed = if (state == RUNNING) it.speed else 0L) }
 
+    /** De qué título es un fichero suelto (null = buscado y no se sabe). */
+    internal fun identify(id: String, c: PlayCtx?) = edit(id) { it.copy(ctx = c ?: it.ctx, looked = true) }
+
     internal fun setUrl(id: String, url: String) = edit(id) { it.copy(url = url) }
     internal fun setTotal(id: String, total: Long) = edit(id) { it.copy(total = total) }
 
     internal fun progress(id: String, bytes: Long, total: Long, speed: Long) =
-        edit(id, force = false) { it.copy(bytes = bytes, total = if (total > 0) total else it.total, speed = speed, state = RUNNING) }
+        edit(id, force = false) {
+            // Suavizada: si no, el «quedan 5 min» baila a cada medición
+            val v = if (it.speed > 0 && speed > 0) (it.speed * 7 + speed * 3) / 10 else speed
+            it.copy(bytes = bytes, total = if (total > 0) total else it.total, speed = v, state = RUNNING)
+        }
 
     internal fun finish(id: String) = edit(id) { j ->
         val len = appCtx?.let { existing(it, j.file) }?.takeIf { n -> n > 0 } ?: j.bytes
@@ -556,7 +610,7 @@ object Downloads {
         return androidx.core.app.NotificationCompat.Builder(ctx, CHANNEL)
             .setContentTitle(name.take(60))
             .setContentText(
-                if (total > 0) "$pct%  ·  ${Search.humanSize(done)} / ${Search.humanSize(total)}"
+                if (total > 0) "$pct %  ·  ${Search.humanSize(done)} de ${Search.humanSize(total)}"
                 else "Descargando… ${Search.humanSize(done)}"
             )
             .setSmallIcon(android.R.drawable.stat_sys_download)
@@ -591,12 +645,19 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         return Downloads.foreground(applicationContext, id, name, 0, 0)
     }
 
-    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+    override suspend fun doWork(): Result = try {
+        download()
+    } finally {
+        // Acabe como acabe, le toca a la siguiente
+        Downloads.pump(applicationContext)
+    }
+
+    private suspend fun download(): Result = withContext(Dispatchers.IO) {
         Downloads.init(applicationContext)
         val id = inputData.getString("id") ?: return@withContext Result.failure()
         val job = Downloads.get(id) ?: return@withContext Result.failure()
         Downloads.mark(id, Downloads.RUNNING)
-        setForeground(Downloads.foreground(applicationContext, id, job.name, job.bytes, job.total))
+        setForeground(Downloads.foreground(applicationContext, id, job.label, job.bytes, job.total))
 
         var url = job.url
         var renewed = false
@@ -604,7 +665,7 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         try {
             // Como maximo: intento normal + intento con enlace renovado
             var pass = 0
-            while (pass++ < 2) {
+            while (pass++ < 3) {
                 // El destino puede ser una ruta nuestra o un documento en la
                 // carpeta que haya elegido el usuario: Downloads se encarga.
                 val have = Downloads.existing(applicationContext, job.file)
@@ -617,10 +678,20 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                 } catch (e: Throwable) {
                     if (e is CancellationException) throw e
                     // Corte de red: no es culpa del enlace, WorkManager lo reintenta
-                    Downloads.mark(id, Downloads.ERROR, "Se cortó la conexión. Pulsa continuar.")
+                    Downloads.mark(id, Downloads.ERROR, "Se cortó la conexión. Pulsa para continuar.")
                     return@withContext Result.retry()
                 }
 
+                val plan = DownloadRules.resume(resp.code, resp.header("Content-Range"), resp.header("Content-Length")?.toLongOrNull() ?: -1L, have)
+                if ((resp.isSuccessful || resp.code == 416) && plan.tooMuch(have)) {
+                    // En disco hay MÁS de lo que ocupa: sobra lo del final, o es otro fichero
+                    resp.close()
+                    val good = tailMatches(url, job.file, plan.total)
+                    Downloads.openAt(applicationContext, job.file, if (good) plan.total else 0L).close()
+                    Downloads.setTotal(id, plan.total)
+                    if (good) { Downloads.finish(id); return@withContext Result.success() }
+                    continue
+                }
                 // 416 = el rango pedido no existe: el fichero ya estaba completo
                 if (resp.code == 416) {
                     resp.close()
@@ -654,19 +725,17 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                     return@withContext Result.failure()
                 }
 
-                // 206 = nos da el trozo pedido. 200 con have>0 = ignoró el Range y
-                // manda el fichero entero: hay que empezar de cero (openAt(…, 0)
-                // recorta el fichero, así que no hace falta borrarlo).
-                val partial = resp.code == 206 && have > 0
-                val len = body.contentLength()
-                val total = if (partial) have + len else len
+                // 206 = nos da el trozo pedido. 200 = ignoró el Range y manda el
+                // fichero entero: openAt recorta lo que hubiera desde ahí.
+                if (plan.at > have) { resp.close(); throw java.io.IOException("trozo equivocado") }
+                val total = plan.total
                 if (total > 0) Downloads.setTotal(id, total)
 
-                var written = if (partial) have else 0L
+                var written = plan.at
                 var lastTick = System.currentTimeMillis()
                 var lastBytes = written
 
-                Downloads.openAt(applicationContext, job.file, if (partial) have else 0L).use { w ->
+                Downloads.openAt(applicationContext, job.file, plan.at).use { w ->
                     body.byteStream().use { ins ->
                         val buf = ByteArray(256 * 1024)
                         val bb = java.nio.ByteBuffer.wrap(buf)
@@ -682,7 +751,7 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                                 val dt = now - lastTick
                                 val speed = if (dt > 0) (written - lastBytes) * 1000 / dt else 0L
                                 Downloads.progress(id, written, total, speed)
-                                setForeground(Downloads.foreground(applicationContext, id, job.name, written, total))
+                                setForeground(Downloads.foreground(applicationContext, id, job.label, written, total))
                                 lastTick = now; lastBytes = written
                             }
                         }
@@ -695,21 +764,35 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                 // al volver, el Range continúa desde lo que haya en disco.
                 if (total > 0 && written < total) {
                     Downloads.progress(id, written, total, 0L)
-                    Downloads.mark(id, Downloads.ERROR, "La descarga se cortó a mitad. Pulsa continuar.")
+                    Downloads.mark(id, Downloads.ERROR, "La descarga se cortó a mitad. Pulsa para continuar.")
                     return@withContext Result.retry()
                 }
 
                 Downloads.finish(id)
                 return@withContext Result.success()
             }
-            Downloads.mark(id, Downloads.ERROR, "No se pudo continuar la descarga. Pulsa continuar.")
+            Downloads.mark(id, Downloads.ERROR, "No se pudo continuar la descarga. Pulsa para continuar.")
             Result.retry()
         } catch (e: CancellationException) {
             // Pausa o cancelación: el trozo descargado se queda en disco
             throw e
         } catch (e: Throwable) {
-            Downloads.mark(id, Downloads.ERROR, e.message ?: "Error de descarga")
+            android.util.Log.w("VizPlay", "descarga", e)
+            Downloads.mark(
+                id, Downloads.ERROR,
+                if (e.message?.contains("ENOSPC") == true) "No queda sitio en el aparato. Borra algo y pulsa para continuar."
+                else "Se ha parado. Pulsa para continuar."
+            )
             Result.failure()
         }
     }
+
+    /** ¿Lo que hay en disco justo antes de [size] es el final del fichero de verdad? */
+    private fun tailMatches(url: String, target: String, size: Long): Boolean = runCatching {
+        val n = minOf(size, 256L * 1024)
+        val req = Request.Builder().url(url).header("User-Agent", "TorrentBox").header("Range", "bytes=${size - n}-${size - 1}").build()
+        val real = Downloads.http.newCall(req).execute().use { r -> if (r.code != 206) return false else r.body!!.bytes() }
+        val mine = Downloads.read(applicationContext, target, size - n, n.toInt())
+        real.size.toLong() == n && real.contentEquals(mine)
+    }.getOrDefault(false)
 }

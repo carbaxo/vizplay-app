@@ -2,6 +2,7 @@ package com.carbaxo.torrentbox
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -156,8 +157,10 @@ fun DetailScreen(
         prep = null
         val c = playCtx(s, e).withSource(r)
         if (download) {
+            // Se queda en la ficha: el propio botón va diciendo cuánto lleva
             RdDownloads.enqueue(ctx, url, name, r.magnet, c, r.fileIdx)
-            onOpenDownloads()
+            panel = false
+            Toast.makeText(ctx, "Descargando. Lo tienes en Descargas.", Toast.LENGTH_SHORT).show()
         } else {
             Sources.remember(History.titleIdOf(title.tmdbId, title.type, s), r)
             panel = false
@@ -165,18 +168,28 @@ fun DetailScreen(
         }
     }
 
-    /** El botón grande: que se vea, sin preguntar nada. */
-    fun autoPlay(s: Int?, e: Int?) {
+    /**
+     * El botón grande: que se vea, sin preguntar nada. Con [download], lo mismo pero
+     * guardándolo: elige el enlace igual.
+     */
+    fun autoPlay(s: Int?, e: Int?, download: Boolean = false) {
         cancel[0]()
+        // Ya descargado: no se gasta internet. Enviando a la tele no, que tendría que
+        // salir del móvil y el enlace de Real-Debrid va mejor.
+        val job = Downloads.find(title.tmdbId, title.type, s, e)?.takeIf { it.done }
+        if (!download && job != null && !CastManager.connected && Downloads.uriFor(ctx, job) != null) {
+            playDownloaded(ctx, job, onPlayUrl)
+            return
+        }
         prep = Prep("Buscando la mejor versión…")
         val have = links?.takeIf { it.season == s && it.episode == e && !it.loading }?.list
         cancel[0] = Sources.autoPlay(
-            title.type, title.title, title.tmdbId, imdb, s, e, have, minutes(s, e),
-            onStatus = { if (prep != null) prep = Prep(it) }
+            title.type, title.title, title.tmdbId, imdb, s, e, have, minutes(s, e), measure = !download,
+            onStatus = { if (prep != null) prep = Prep(it, download) }
         ) { url, r, err ->
             if (prep == null) return@autoPlay
-            if (url != null && r != null) ready(url, r.name, r, s, e, false)
-            else { prep = Prep("", error = err ?: "No se ha podido poner."); if (RealDebrid.configured) find(s, e) }
+            if (url != null && r != null) ready(url, r.name, r, s, e, download)
+            else { prep = Prep("", error = err ?: if (download) "No se ha podido descargar." else "No se ha podido poner."); if (RealDebrid.configured) find(s, e) }
         }
     }
 
@@ -199,7 +212,7 @@ fun DetailScreen(
                                 download, atRd = true
                             )
                             main.postDelayed({ if (prep != null) use(r, s, e, download, attempt + 1) }, 4000)
-                        } else prep = Prep("", download, "Real-Debrid sigue bajándolo (${out.percent}%). Está en tu cuenta: míralo luego en Descargas.")
+                        } else prep = Prep("", download, "Real-Debrid sigue bajándolo (${out.percent}%). Está en tu cuenta: mira en Descargas cómo va.")
                 }
             }
         }
@@ -255,13 +268,20 @@ fun DetailScreen(
     pick?.let { (r, files, download) ->
         PickDialog(title, files, onClose = { pick = null }) { usePicked(r, it, download) }
     }
+    /** Descargar un capítulo, o ir a verlo si ya está en ello. */
+    fun downloadEp(ep: Tmdb.Episode) {
+        val s = season ?: 1
+        if (Downloads.find(title.tmdbId, title.type, s, ep.episode) == null) autoPlay(s, ep.episode, download = true)
+        else onOpenDownloads()
+    }
     var epMenu by remember { mutableStateOf<Tmdb.Episode?>(null) }
     epMenu?.let { ep ->
         val s = season ?: 1
         EpisodeMenu(
             title, s, ep, onClose = { epMenu = null },
             onLinks = { epMenu = null; find(s, ep.episode); panel = true },
-            onPlay = { epMenu = null; autoPlay(s, ep.episode) }
+            onPlay = { epMenu = null; autoPlay(s, ep.episode) },
+            onDownload = { epMenu = null; downloadEp(ep) }
         )
     }
     links?.let { l ->
@@ -309,8 +329,12 @@ fun DetailScreen(
                     style = MaterialTheme.typography.labelSmall, color = Muted
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (!series) {
+                    val job = Downloads.find(title.tmdbId, "movie", null, null)
+                    SmallAction(null, downloadText(job), Modifier.weight(1f), mark = { DownloadMark(job, "Descargar") }) {
+                        if (job == null) autoPlay(null, null, download = true) else onOpenDownloads()
+                    }
                     val n = links?.list?.size ?: 0
                     SmallAction(Icons.Filled.List, if (n > 0) "Enlaces ($n)" else "Enlaces", Modifier.weight(1f)) { find(null, null); panel = true }
                     val seen = WatchStore.isWatched(title.tmdbId, "movie", null, null)
@@ -379,6 +403,44 @@ fun DetailScreen(
         // Que se abra por donde vas, sin bajar a buscarlo
         if (i > 1 && season == playS && Tv.isTv) epState.scrollToItem(i)
     }
+    var askSeason by remember { mutableStateOf(false) }
+    val missing = episodes.filter { !it.upcoming && Downloads.find(title.tmdbId, "series", season, it.episode) == null }
+    if (askSeason) SeasonDialog(
+        season ?: 1, missing, missing.filter { !WatchStore.isWatched(title.tmdbId, "series", season, it.episode) },
+        onClose = { askSeason = false }
+    ) { l ->
+        askSeason = false
+        val s = season ?: 1
+        SeasonDownload.start(ctx, title, imdb, s, l, { playCtx(s, it).copy(resumeMs = 0) }) { failed ->
+            if (failed.isNotEmpty()) Toast.makeText(
+                ctx, "Sin enlace para " + (if (failed.size == 1) "el capítulo " else "los capítulos ") + failed.joinToString(", ") + ".", Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    @Composable
+    fun SeasonButton(m: PaddingValues) {
+        if (episodes.none { !it.upcoming } || !RealDebrid.configured) return
+        val st = SeasonDownload.state
+        val mine = st?.takeIf { it.tmdbId == title.tmdbId && it.season == season }
+        TextButton(
+            onClick = { if (mine != null) SeasonDownload.stop() else if (missing.isEmpty()) onOpenDownloads() else askSeason = true },
+            enabled = st == null || mine != null, shape = NfShape, modifier = Modifier.padding(m).tvFocusRing(NfShape)
+        ) {
+            if (mine != null) CircularProgressIndicator(
+                progress = { (mine.found + mine.failed.size).toFloat() / mine.total }, color = Accent, strokeWidth = 2.dp, modifier = Modifier.size(18.dp)
+            ) else Icon(if (missing.isEmpty()) Icons.Filled.DownloadDone else Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                when {
+                    mine != null -> mine.text + "  ·  Parar"
+                    missing.isEmpty() -> "Temporada $season en Descargas"
+                    else -> "Descargar temporada $season"
+                }
+            )
+        }
+    }
+
     @Composable
     fun Seasons(m: PaddingValues) {
         val list = dt?.seasons.orEmpty()
@@ -416,11 +478,12 @@ fun DetailScreen(
             ) { heading(); overview(); buttons() }
             if (series) Column(Modifier.weight(0.56f).fillMaxHeight()) {
                 Seasons(PaddingValues(vertical = 6.dp, horizontal = 6.dp))
+                SeasonButton(PaddingValues(horizontal = 6.dp))
                 LazyColumn(state = epState, contentPadding = PaddingValues(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (episodes.isEmpty()) items(5) { Box(Modifier.fillMaxWidth().height(70.dp).clip(NfShape).background(shimmer())) }
                     items(episodes.size, key = { episodes[it].episode }) { i ->
                         val ep = episodes[i]
-                        EpisodeRow(title, season ?: 1, ep, onMenu = { epMenu = ep }) { autoPlay(season, ep.episode) }
+                        EpisodeRow(title, season ?: 1, ep, onMenu = { epMenu = ep }, onDownload = { downloadEp(ep) }) { autoPlay(season, ep.episode) }
                     }
                 }
             } else Spacer(Modifier.weight(0.4f))
@@ -440,28 +503,81 @@ fun DetailScreen(
             }
         }
         if (series) {
-            item { Spacer(Modifier.height(14.dp)); Seasons(PaddingValues(horizontal = sideMargin())) }
+            item { Spacer(Modifier.height(14.dp)); Seasons(PaddingValues(horizontal = sideMargin())); SeasonButton(PaddingValues(horizontal = sideMargin() - 12.dp)) }
             if (episodes.isEmpty()) items(4) {
                 Box(Modifier.padding(horizontal = sideMargin(), vertical = 5.dp).fillMaxWidth().height(74.dp).clip(NfShape).background(shimmer()))
             }
             items(episodes.size, key = { "e${episodes[it].episode}" }) { i ->
                 val ep = episodes[i]
                 Box(Modifier.padding(horizontal = sideMargin() - 6.dp, vertical = 3.dp)) {
-                    EpisodeRow(title, season ?: 1, ep, onMenu = { epMenu = ep }) { autoPlay(season, ep.episode) }
+                    EpisodeRow(title, season ?: 1, ep, onMenu = { epMenu = ep }, onDownload = { downloadEp(ep) }) { autoPlay(season, ep.episode) }
                 }
             }
         }
     }
 }
 
+/** Cómo va la descarga, en una palabra. */
+private fun downloadText(j: Downloads.Job?): String = when {
+    j == null -> "Descargar"
+    j.done -> "Descargada"
+    j.paused -> "En pausa"
+    j.failed -> "Parada"
+    j.state == Downloads.QUEUED -> "En cola"
+    else -> "${(j.pct * 100).toInt()} %"
+}
+private fun downloadIcon(j: Downloads.Job?): ImageVector = when {
+    j == null -> Icons.Filled.Download
+    j.done -> Icons.Filled.DownloadDone
+    j.paused || j.failed -> Icons.Filled.Pause
+    else -> Icons.Filled.Downloading
+}
+
+/** La flecha de descargar; mientras baja, un anillo que se va llenando, como en Spotify. */
+@Composable
+private fun DownloadMark(j: Downloads.Job?, what: String) {
+    Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+        if (j != null && !j.done) {
+            CircularProgressIndicator(progress = { 1f }, color = Color(0x40FFFFFF), strokeWidth = 2.dp, modifier = Modifier.fillMaxSize())
+            CircularProgressIndicator(progress = { j.pct }, color = Accent, strokeWidth = 2.dp, modifier = Modifier.fillMaxSize())
+            Icon(if (j.paused || j.failed) Icons.Filled.Pause else Icons.Filled.ArrowDownward, downloadText(j), tint = Color.White, modifier = Modifier.size(12.dp))
+        } else Icon(if (j == null) Icons.Filled.Download else Icons.Filled.CheckCircle, if (j == null) what else "Descargada", tint = Color.White)
+    }
+}
+
+/** Qué capítulos de la temporada se bajan. */
+@Composable
+private fun SeasonDialog(
+    season: Int, all: List<Tmdb.Episode>, unseen: List<Tmdb.Episode>, onClose: () -> Unit, onGo: (List<Tmdb.Episode>) -> Unit
+) {
+    val first = rememberTvFocus()
+    LaunchedEffect(Unit) { kotlinx.coroutines.delay(150); runCatching { first.requestFocus() } }
+    fun n(l: List<Tmdb.Episode>) = if (l.size == 1) "1 capítulo" else "${l.size} capítulos"
+    AlertDialog(
+        onDismissRequest = onClose, containerColor = Surface2,
+        title = { Text("Descargar la temporada $season") },
+        text = {
+            Column {
+                Text("Se elige el mejor enlace de cada capítulo y bajan de dos en dos.", color = Muted, modifier = Modifier.padding(bottom = 8.dp))
+                if (unseen.isNotEmpty() && unseen.size < all.size)
+                    MenuRow(Icons.Filled.Visibility, "Solo lo que no he visto (${n(unseen)})", first) { onGo(unseen) }
+                MenuRow(Icons.Filled.Download, "Todo lo que falta (${n(all)})", if (unseen.isEmpty() || unseen.size == all.size) first else null) { onGo(all) }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose, modifier = Modifier.tvFocusRing()) { Text("Cancelar") } }
+    )
+}
+
 /** Botón pequeño con icono y texto debajo. */
 @Composable
-private fun SmallAction(icon: ImageVector, text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun SmallAction(
+    icon: ImageVector?, text: String, modifier: Modifier = Modifier, mark: @Composable () -> Unit = {}, onClick: () -> Unit
+) {
     Column(
-        modifier.tvRow(NfShape, onClick = onClick).padding(vertical = 8.dp, horizontal = 4.dp),
+        modifier.tvRow(NfShape, onClick = onClick).padding(vertical = 8.dp, horizontal = 1.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+        if (icon != null) Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp)) else mark()
         Text(
             text, style = MaterialTheme.typography.labelSmall, color = Muted, maxLines = 1,
             overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp)
@@ -471,7 +587,7 @@ private fun SmallAction(icon: ImageVector, text: String, modifier: Modifier = Mo
 
 /** Un capítulo. Pulsar lo pone; mantener pulsado (o los tres puntos) abre su menú. */
 @Composable
-private fun EpisodeRow(title: Tmdb.Title, season: Int, ep: Tmdb.Episode, onMenu: () -> Unit, onPlay: () -> Unit) {
+private fun EpisodeRow(title: Tmdb.Title, season: Int, ep: Tmdb.Episode, onMenu: () -> Unit, onDownload: () -> Unit, onPlay: () -> Unit) {
     val prog = WatchStore.progressFor(History.keyOf(title.tmdbId, "series", season, ep.episode))
     val seen = prog?.watched == true
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -497,6 +613,14 @@ private fun EpisodeRow(title: Tmdb.Title, season: Int, ep: Tmdb.Episode, onMenu:
                     "${ep.episode}. ${ep.name}", style = MaterialTheme.typography.titleSmall,
                     maxLines = 2, overflow = TextOverflow.Ellipsis, color = if (seen) Muted else Color.White
                 )
+                val job = Downloads.find(title.tmdbId, "series", season, ep.episode)
+                if (job != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(downloadIcon(job), contentDescription = null, tint = Muted, modifier = Modifier.size(14.dp))
+                    Text(
+                        if (job.done) "Descargado" else downloadText(job), style = MaterialTheme.typography.labelSmall,
+                        color = Muted, modifier = Modifier.padding(start = 4.dp)
+                    )
+                }
                 Text(
                     when {
                         ep.upcoming -> "Se estrena el " + ep.airDate.split("-").reversed().joinToString("/")
@@ -512,6 +636,10 @@ private fun EpisodeRow(title: Tmdb.Title, season: Int, ep: Tmdb.Episode, onMenu:
                 )
             }
         }
+        // Con el mando está en el menú: una parada menos por capítulo
+        if (!Tv.isTv && !ep.upcoming) IconButton(onClick = onDownload, modifier = Modifier.size(40.dp)) {
+            DownloadMark(Downloads.find(title.tmdbId, "series", season, ep.episode), "Descargar el capítulo ${ep.episode}")
+        }
         IconButton(onClick = onMenu, modifier = Modifier.tvFocusRing(RoundedCornerShape(50))) {
             Icon(Icons.Filled.MoreVert, "Más opciones del capítulo ${ep.episode}", tint = Muted)
         }
@@ -521,7 +649,7 @@ private fun EpisodeRow(title: Tmdb.Title, season: Int, ep: Tmdb.Episode, onMenu:
 @Composable
 private fun EpisodeMenu(
     title: Tmdb.Title, season: Int, ep: Tmdb.Episode,
-    onClose: () -> Unit, onLinks: () -> Unit, onPlay: () -> Unit
+    onClose: () -> Unit, onLinks: () -> Unit, onPlay: () -> Unit, onDownload: () -> Unit
 ) {
     val first = rememberTvFocus()
     LaunchedEffect(Unit) { kotlinx.coroutines.delay(150); runCatching { first.requestFocus() } }
@@ -532,7 +660,9 @@ private fun EpisodeMenu(
         text = {
             Column {
                 MenuRow(Icons.Filled.PlayArrow, "Reproducir", first, onPlay)
-                MenuRow(Icons.Filled.List, "Elegir enlace o descargar", onClick = onLinks)
+                val job = Downloads.find(title.tmdbId, "series", season, ep.episode)
+                if (!ep.upcoming) MenuRow(downloadIcon(job), if (job == null) "Descargar" else "${downloadText(job)} (ver en Descargas)", onClick = onDownload)
+                MenuRow(Icons.Filled.List, "Elegir enlace", onClick = onLinks)
                 MenuRow(Icons.Filled.Visibility, if (seen) "Marcar como no visto" else "Marcar como visto") {
                     if (seen) WatchStore.forget(title.tmdbId, "series", season, ep.episode)
                     else WatchStore.markWatched(title.tmdbId, "series", season, ep.episode, title.title, title.poster)

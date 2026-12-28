@@ -127,7 +127,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Deja lo recibido en el buzón; Descargas lo recoge.
+     * Deja lo recibido en el buzón; Biblioteca lo recoge.
      *
      * Puede llegar un magnet (texto), un enlace (texto) o un **fichero .torrent**
      * (un `content://`). Lo del fichero es lo que hace fácil lo difícil: el
@@ -185,6 +185,13 @@ private enum class Tab(val label: String, val icon: androidx.compose.ui.graphics
     LIVE("En directo", Icons.Filled.LiveTv),
     DOWNLOADS("Descargas", Icons.Filled.Download),
     SETTINGS("Ajustes", Icons.Filled.Settings)
+}
+
+/** El icono de una sección; el de Descargas dice cuántas hay en marcha. */
+@Composable
+private fun TabIcon(t: Tab, modifier: Modifier = Modifier, tint: Color = LocalContentColor.current) {
+    val icon: @Composable () -> Unit = { Icon(t.icon, contentDescription = t.label, tint = tint, modifier = modifier) }
+    if (t == Tab.DOWNLOADS) DownloadsIcon(icon) else icon()
 }
 
 @Composable
@@ -283,9 +290,9 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit) {
     LaunchedEffect(Sync.favorites.size) { if (Sync.favorites.isNotEmpty()) EpisodeAlerts.check(ctx) }
 
     // Un magnet compartido desde fuera (o el de un enlace que falló) se añade en
-    // Descargas: nos vamos allí para que se vea el campo ya relleno.
+    // Biblioteca: nos vamos allí para que se vea el campo ya relleno.
     LaunchedEffect(MagnetInbox.pending) {
-        if (MagnetInbox.pending != null) { detail = null; showCastScreen = false; tab = Tab.DOWNLOADS }
+        if (MagnetInbox.pending != null) { detail = null; showCastScreen = false; tab = Tab.LIBRARY }
     }
 
     // --- ¿Con qué reproductor? (modo "preguntar cada vez") ---
@@ -403,7 +410,7 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit) {
     val screen: @Composable (Tab) -> Unit = { t ->
         when (t) {
             Tab.DISCOVER -> DiscoverScreen(descubrir, catalogType, { catalogType = it }, kids = kids, onOpen = open)
-            Tab.LIBRARY -> LibraryScreen(onOpen = open)
+            Tab.LIBRARY -> LibraryScreen(onOpen = open) { play(it, PlayCtx()) }
             // Buscar también con perfil infantil: antes llevaba al catálogo
             // filtrado, y así no había forma de pedir una serie por su nombre.
             Tab.SEARCH -> SearchScreen(buscar, onOpen = open)
@@ -416,7 +423,7 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit) {
                         .putExtra(YtPlayerActivity.EXTRA_URL, YouTube.embedUrl(yt))
                 ) else play(ch.url, PlayCtx(name = ch.clean))
             }
-            Tab.DOWNLOADS -> DownloadsScreen { u, c -> play(u, c) }
+            Tab.DOWNLOADS -> DownloadsScreen(onPlay = { u, c -> play(u, c) }, onOpen = open, onBrowse = { tab = Tab.DISCOVER })
             Tab.SETTINGS -> SettingsScreen()
         }
     }
@@ -449,7 +456,7 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit) {
                     visibleTabs.forEach { t ->
                         NavigationRailItem(
                             selected = tab == t, onClick = { tab = t },
-                            icon = { Icon(t.icon, contentDescription = t.label) }, label = { Text(t.label) },
+                            icon = { TabIcon(t) }, label = { Text(t.label) },
                             colors = NavigationRailItemDefaults.colors(
                                 selectedIconColor = Color.White, selectedTextColor = Color.White,
                                 unselectedIconColor = Color(0xFF808080), unselectedTextColor = Color(0xFF808080),
@@ -472,7 +479,7 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit) {
                                 NavigationBarItem(
                                     selected = tab == t,
                                     onClick = { tab = t },
-                                    icon = { Icon(t.icon, contentDescription = t.label) },
+                                    icon = { TabIcon(t) },
                                     label = { Text(t.label, maxLines = 1, softWrap = false) },
                                     // Netflix marca la seccion activa en BLANCO y deja
                                     // el rojo para lo importante
@@ -562,7 +569,7 @@ private fun TvNavRail(
         tabs.forEach { t ->
             val selected = t == current
             RailRow(t.label, open, selected, if (selected) active else null, { onSelect(t) }) {
-                Icon(t.icon, contentDescription = t.label, tint = if (selected) Color.White else Color(0xFF8A8A8A), modifier = Modifier.size(22.dp))
+                TabIcon(t, Modifier.size(22.dp), if (selected) Color.White else Color(0xFF8A8A8A))
             }
         }
         Spacer(Modifier.weight(1f))
@@ -1154,7 +1161,7 @@ fun SettingsScreen() {
                 Text(
                     "Peerflix (DonTorrent, MejorTorrent, Wolfmax4k, Popcorntime, Bitsearch: " +
                         "las webs españolas) y Torrentio. Se puede añadir un tercero. Además " +
-                        "se busca siempre en TU Real-Debrid: lo que añadas en Descargas sale " +
+                        "se busca siempre en TU Real-Debrid: lo que añadas en Biblioteca sale " +
                         "en la ficha como un enlace más, y es el que va primero.",
                     color = Muted, style = MaterialTheme.typography.bodySmall
                 )
@@ -1560,185 +1567,6 @@ fun LiveScreen(kids: Boolean, onPlay: (Iptv.Channel) -> Unit) {
     }
 }
 
-@Composable
-fun DownloadsScreen(onPlay: (String, PlayCtx) -> Unit) {
-    val ctx = LocalContext.current
-    val all = Downloads.list
-    // Separa la ACTIVIDAD (en curso) de lo que ya está LISTO PARA VER
-    val ready = all.filter { it.done }
-    val active = all.filter { !it.done }
-    // Con su título y su capítulo: verlo descargado también cuenta como visto
-    fun playJob(d: Downloads.Job) {
-        val url = Downloads.uriFor(ctx, d) ?: return
-        val c = d.ctx
-        val s = c.season.takeIf { it > 0 }
-        val e = c.episode.takeIf { it > 0 }
-        onPlay(url, if (c.tmdbId > 0) c.copy(resumeMs = WatchStore.resumeMs(c.tmdbId, c.type, s, e)) else PlayCtx(name = d.name))
-    }
-
-    LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = sideMargin()),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)
-    ) {
-        item {
-            Text("Descargas", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(4.dp))
-            // Espacio libre en la carpeta donde se guardan
-            var space by remember { mutableStateOf("") }
-            LaunchedEffect(all.size, Prefs.downloadTree) {
-                space = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    runCatching {
-                        val dir = ctx.getExternalFilesDir(android.os.Environment.DIRECTORY_MOVIES) ?: ctx.filesDir
-                        // Con carpeta propia el hueco de la carpeta de la app no dice
-                        // nada útil: mejor decir dónde se guardan.
-                        if (Downloads.usingAppFolder) "Libre: ${Search.humanSize(dir.usableSpace)}"
-                        else "Se guardan en: ${Downloads.folderLabel()}"
-                    }.getOrDefault("")
-                }
-            }
-            Text(space, style = MaterialTheme.typography.labelSmall, color = Muted)
-            // Si el sistema bloquea los datos en segundo plano, la descarga se
-            // queda parada sin explicacion: mejor decirlo aqui.
-            if (active.isNotEmpty() && RdDownloads.dataSaverBlocks(ctx)) {
-                Text(
-                    "⚠️ El «Ahorro de datos» de Android puede tener parada la descarga con " +
-                        "datos móviles. Excluye VizPlay en Ajustes de Android → Red → " +
-                        "Ahorro de datos, o conéctate a WiFi.",
-                    color = WarnAmber, style = MaterialTheme.typography.labelSmall
-                )
-            }
-            if (all.isEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "Aún no hay descargas. Abre un título y elige «Descargar» en uno de sus enlaces.\n" +
-                        "Se pueden pausar y continuar, y siguen aunque cierres la app.",
-                    color = Muted, style = MaterialTheme.typography.bodySmall
-                )
-            }
-        }
-
-        // --- Añadir un magnet/enlace a mano + estado de la cuenta de RD ---
-        item { Spacer(Modifier.height(10.dp)); RdCloudSection(onPlayUrl = { onPlay(it, PlayCtx()) }) }
-
-        // --- Descargando / pausadas (lo que requiere atención va primero) ---
-        if (active.isNotEmpty()) {
-            item {
-                Text(
-                    "⏳ En curso", style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 14.dp, bottom = 4.dp)
-                )
-            }
-            items(active.size) { i ->
-                val d = active[i]
-                DownloadCard(
-                    d = d,
-                    onPlay = { playJob(d) },
-                    onPause = { Downloads.pause(ctx, d.id) },
-                    onResume = { Downloads.resume(ctx, d.id) },
-                    onRemove = { Downloads.remove(ctx, d.id) }
-                )
-            }
-        }
-
-        // --- Listas para ver ---
-        if (ready.isNotEmpty()) {
-            item {
-                Text(
-                    "▶ Listas para ver", style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold, color = OkGreen,
-                    modifier = Modifier.padding(top = 14.dp, bottom = 4.dp)
-                )
-            }
-            items(ready.size) { i ->
-                val d = ready[i]
-                DownloadCard(
-                    d = d,
-                    onPlay = { playJob(d) },
-                    onPause = {}, onResume = {},
-                    onRemove = { Downloads.remove(ctx, d.id) }
-                )
-            }
-        }
-    }
-}
-
-/**
- * Una descarga: progreso, velocidad y los botones de pausar/continuar.
- *
- * "Continuar" no reempieza: la descarga se reanuda desde el byte que haya en
- * disco, y si el enlace de Real-Debrid ha caducado se pide otro por dentro.
- */
-@OptIn(ExperimentalLayoutApi::class)   // FlowRow (botones de la descarga)
-@Composable
-private fun DownloadCard(
-    d: Downloads.Job,
-    onPlay: () -> Unit,
-    onPause: () -> Unit,
-    onResume: () -> Unit,
-    onRemove: () -> Unit
-) {
-    Card(
-        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        colors = CardDefaults.cardColors(containerColor = Surface1)
-    ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(d.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-
-            if (d.done) LinearProgressIndicator(progress = { 1f }, color = Accent, modifier = Modifier.fillMaxWidth())
-            else if (d.known) LinearProgressIndicator(progress = { d.pct }, color = Accent, modifier = Modifier.fillMaxWidth())
-            else if (d.running) LinearProgressIndicator(color = Accent, modifier = Modifier.fillMaxWidth())
-
-            Text(
-                when {
-                    d.done -> "✓ Disponible sin conexión  ·  ${Search.humanSize(d.total)}"
-                    d.failed -> d.error.ifBlank { "Error en la descarga" }
-                    d.paused -> "⏸ Pausada  ·  ${(d.pct * 100).toInt()}%  ·  ${Search.humanSize(d.bytes)}" +
-                        (if (d.known) " / ${Search.humanSize(d.total)}" else "")
-                    d.known -> "${(d.pct * 100).toInt()}%  ·  ${Search.humanSize(d.bytes)} / ${Search.humanSize(d.total)}" +
-                        (if (d.speed > 0) "  ·  ${Search.humanSize(d.speed)}/s" else "")
-                    d.bytes > 0 -> "Descargando… ${Search.humanSize(d.bytes)}"
-                    else -> "En cola…"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = when {
-                    d.done -> OkGreen
-                    d.failed -> WarnAmber
-                    else -> Muted
-                }
-            )
-            // Un mensaje informativo mientras corre (p. ej. renovando el enlace)
-            if (!d.failed && !d.done && d.error.isNotBlank()) Text(
-                d.error, style = MaterialTheme.typography.labelSmall, color = WarnAmber
-            )
-
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (d.done) Button(
-                    onClick = onPlay,
-                    shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)
-                ) { Text("▶ Ver") }
-                if (d.running || d.state == Downloads.QUEUED) OutlinedButton(
-                    onClick = onPause,
-                    shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)
-                ) { Text("⏸ Pausar") }
-                if (d.paused || d.failed) Button(
-                    onClick = onResume,
-                    shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)
-                ) { Text("▶ Continuar") }
-                // Un fichero a medias se puede ir viendo: el reproductor aguanta
-                if (!d.done && d.bytes > 0) OutlinedButton(
-                    onClick = onPlay,
-                    shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)
-                ) { Text("Ver lo bajado") }
-                OutlinedButton(
-                    onClick = onRemove,
-                    shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)
-                ) { Text("Borrar") }
-            }
-        }
-    }
-}
-
-
 /**
  * Cuenta y límites de Real-Debrid, leídos de su propia API (`/user` y
  * `/torrents/activeCount`).
@@ -1785,7 +1613,7 @@ private fun RdAccountInfo() {
                 )
                 if (a.slotsFull) Text(
                     "Sin huecos libres: hasta que acaben o borres alguno, Real-Debrid " +
-                        "rechazará los magnets nuevos. Se quitan en Descargas → En tu Real-Debrid.",
+                        "rechazará los magnets nuevos. Se quitan en Biblioteca → Añadir enlace.",
                     color = WarnAmber, style = MaterialTheme.typography.labelSmall
                 )
             }
@@ -1804,6 +1632,32 @@ private fun RdAccountInfo() {
     }
 }
 
+/** Real-Debrid a mano: añadir un enlace y ver lo que hay en la cuenta. Se abre en Biblioteca. */
+@Composable
+fun RdScreen(onBack: () -> Unit, onPlayUrl: (String) -> Unit) {
+    BackHandler { onBack() }
+    LaunchedEffect(RealDebrid.configured) {
+        while (true) {
+            RdCloud.refresh()
+            kotlinx.coroutines.delay(if (RdCloud.list.any { it.working }) 4000L else 20000L)
+        }
+    }
+    LazyColumn(
+        Modifier.fillMaxSize().then(tvEnterFocus(Unit, null)),
+        contentPadding = PaddingValues(start = sideMargin(), end = sideMargin(), top = 8.dp, bottom = 24.dp)
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack, modifier = Modifier.tvFocusRing(RoundedCornerShape(50))) { Icon(Icons.Filled.ArrowBack, "Volver", tint = Color.White) }
+                Spacer(Modifier.width(6.dp))
+                Text("Real-Debrid", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        item { RdCloudSection(onPlayUrl) }
+    }
+}
+
 /**
  * Añadir un magnet o un enlace a Real-Debrid A MANO, y ver qué está haciendo RD
  * con los torrents de la cuenta.
@@ -1815,28 +1669,20 @@ private fun RdAccountInfo() {
  * tenga; desde aquí se ve el progreso real en vez de un mensaje de error.
  */
 @Composable
-private fun RdCloudSection(onPlayUrl: (String) -> Unit) {
+fun RdCloudSection(onPlayUrl: (String) -> Unit) {
     val ctx = LocalContext.current
     // rememberSaveable: la sección vive en un item de la lista y se destruye al
     // salir de pantalla; el magnet pegado no se puede perder por eso.
     var input by rememberSaveable { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var list by remember { mutableStateOf<List<RealDebrid.Torrent>>(emptyList()) }
-    var listErr by remember { mutableStateOf("") }
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    val list = RdCloud.list
+    val listErr = RdCloud.error
+    var expanded by rememberSaveable { mutableStateOf(true) }
     // Elegir archivo dentro de un pack: (archivos, ¿descargar o ver?)
     var picker by remember { mutableStateOf<Triple<RealDebrid.Torrent, List<RdResolver.Item>, Boolean>?>(null) }
 
-    fun refresh() {
-        // Refrescar mira TAMBIÉN la carpeta: si otra app (una de torrents, por
-        // ejemplo) ha dejado ahí un vídeo, aparece sin reiniciar VizPlay.
-        Downloads.rescan()
-        if (!RealDebrid.configured) return
-        RealDebrid.torrents { l, err ->
-            onMain { if (l != null) { list = l; listErr = "" } else listErr = err ?: "" }
-        }
-    }
+    fun refresh() = RdCloud.refresh()
 
     /** Del archivo elegido a la URL directa, y a ver o a descargar. */
     fun useFile(t: RealDebrid.Torrent, f: RdResolver.Item, download: Boolean) {
@@ -1924,13 +1770,6 @@ private fun RdCloudSection(onPlayUrl: (String) -> Unit) {
         }
     }
 
-    // Refresco: rápido mientras RD esté trabajando, lento si no hay nada en marcha
-    LaunchedEffect(RealDebrid.configured) {
-        while (RealDebrid.configured) {
-            refresh()
-            kotlinx.coroutines.delay(if (list.any { it.working }) 4000L else 20000L)
-        }
-    }
     // Los huecos de torrent se miran aquí: es donde se liberan
     LaunchedEffect(RealDebrid.token, list.size) {
         if (RealDebrid.configured) RealDebrid.refreshInfo()
@@ -1939,7 +1778,7 @@ private fun RdCloudSection(onPlayUrl: (String) -> Unit) {
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Surface1)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Añadir a Real-Debrid", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("Añadir un enlace", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 if (RealDebrid.configured) {
                     IconButton(onClick = { refresh() }) { Icon(Icons.Filled.Refresh, "Actualizar") }
                 }
@@ -1951,16 +1790,9 @@ private fun RdCloudSection(onPlayUrl: (String) -> Unit) {
                 )
             } else {
                 Text(
-                    "Pega un magnet y Real-Debrid lo baja a sus servidores; luego se ve al " +
-                        "instante. Y lo que añadas aquí aparecerá después en la ficha del " +
-                        "título como un enlace más, en el motor «Mi Real-Debrid». Un enlace " +
-                        "de hoster (1fichier, Mega…) se prepara y se descarga directamente.",
+                    "Pega un magnet, o desde el navegador pulsa Compartir y elige VizPlay. Luego saldrá " +
+                        "como un enlace más en la ficha de su título.",
                     color = Muted, style = MaterialTheme.typography.bodySmall
-                )
-                Text(
-                    "💡 Desde el navegador: Compartir → VizPlay. Llega el enlace entero, sin " +
-                        "riesgo de dejarse un trozo al copiar y pegar.",
-                    color = OkGreen, style = MaterialTheme.typography.labelSmall
                 )
                 OutlinedTextField(
                     value = input, onValueChange = { input = it },

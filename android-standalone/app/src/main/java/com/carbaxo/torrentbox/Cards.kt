@@ -111,7 +111,7 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
 
 /** Etiqueta pequeña sobre una carátula. */
 @Composable
-private fun BoxScope.Badge(text: String, color: Color) {
+fun BoxScope.CornerBadge(text: String, color: Color) {
     Text(
         text, style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold,
         modifier = Modifier.align(Alignment.TopEnd).padding(5.dp).clip(NfShape)
@@ -136,7 +136,7 @@ fun PosterCard(
     ) {
         Box(Modifier.tvRing(focused, NfShape, 1.08f).fillMaxWidth().aspectRatio(2f / 3f).clip(NfShape)) {
             FadeImage(t.poster, t.title, Modifier.fillMaxSize())
-            if (WatchStore.isWatchedTitle(t.type, t.tmdbId)) Badge("✓ Vista", Color(0xCC000000))
+            if (WatchStore.isWatchedTitle(t.type, t.tmdbId)) CornerBadge("✓ Vista", Color(0xCC000000))
         }
         if (showTitle) {
             Text(
@@ -185,7 +185,7 @@ fun ContinueCard(
                 modifier = Modifier.align(Alignment.Center).size(38.dp)
                     .clip(RoundedCornerShape(50)).background(Color(0x99000000)).padding(5.dp)
             )
-            if (it.isNext) Badge("Siguiente", Accent)
+            if (it.isNext) CornerBadge("Siguiente", Accent)
             else {
                 val f by animateFloatAsState(p.fraction, tween(600, easing = FastOutSlowInEasing), label = "avance")
                 Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(Color(0x66FFFFFF)))

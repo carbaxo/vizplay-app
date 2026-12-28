@@ -579,7 +579,12 @@ fun SearchScreen(st: BuscarState, onOpen: (OpenReq) -> Unit) {
 
 /** Lo guardado, lo empezado y lo visto: el historial, que antes no se podía mirar. */
 @Composable
-fun LibraryScreen(onOpen: (OpenReq) -> Unit) {
+fun LibraryScreen(onOpen: (OpenReq) -> Unit, onPlayUrl: (String) -> Unit) {
+    // Añadir enlaces a mano y lo que hay en Real-Debrid: es otra forma de guardar cosas
+    var adding by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(MagnetInbox.pending) { if (MagnetInbox.pending != null) adding = true }
+    if (adding) { RdScreen(onBack = { adding = false }, onPlayUrl = onPlayUrl); return }
+
     var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("lista") }
     var type by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     val m = sideMargin()
@@ -597,10 +602,14 @@ fun LibraryScreen(onOpen: (OpenReq) -> Unit) {
     val enter = tvEnterFocus(Unit, if (returning) back else null)
 
     Column(Modifier.fillMaxSize().then(enter)) {
-        Text(
-            "Mi biblioteca", style = MaterialTheme.typography.headlineSmall,
-            modifier = Modifier.padding(horizontal = m, vertical = 10.dp)
-        )
+        Row(Modifier.padding(start = m, end = m - 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Mi biblioteca", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            TextButton(onClick = { adding = true }, shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)) {
+                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Añadir enlace")
+            }
+        }
         ChipRow(
             listOf("lista" to "Mi lista", "curso" to "Empezado", "visto" to "Visto"), tab,
             Modifier.padding(horizontal = m)

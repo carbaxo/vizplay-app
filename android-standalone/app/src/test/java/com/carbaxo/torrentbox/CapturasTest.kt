@@ -54,6 +54,21 @@ abstract class Capturas {
                 p("movie:680", "Pulp Fiction", 5400, 7), p("movie:603", "Matrix", 7100, 6)
             ).joinToString(",") + "]"
         ).commit()
+        fun d(id: Int, name: String, estado: String, gb: Double, hecho: Double = 1.0, e: Int = -1) =
+            """{"id":"d$id$e","name":"$name.1080p.mkv","file":"/x/$id$e","state":"$estado","bytes":${(gb * hecho * 1e9).toLong()},""" +
+                """"total":${(gb * 1e9).toLong()},"tmdbId":$id,"type":"${if (e > 0) "series" else "movie"}","season":${if (e > 0) 1 else -1},""" +
+                """"episode":$e,"title":"$name","poster":"https://image.tmdb.org/t/p/w342/${posters[name]}"}"""
+        ctx.getSharedPreferences("torrentbox_dl", Context.MODE_PRIVATE).edit().putString(
+            "jobs",
+            "[" + listOf(
+                d(603, "Matrix", "done", 3.1), d(1396, "Breaking Bad", "done", 1.4, e = 2), d(1396, "Breaking Bad", "done", 1.5, e = 1),
+                d(680, "Pulp Fiction", "done", 4.2), """{"id":"x","name":"Boda de Ana.mp4","file":"/x/b","state":"done","bytes":900000000,"total":900000000}""",
+                """{"id":"r","name":"RobotsM1080.www.newpct.com.mkv","file":"/x/r","state":"done","bytes":892000,"total":892000}""",
+                """{"id":"p7","name":"Los.Protegidos.1x07.DVB.XviD.[www.DivxTotaL.com].avi","file":"/x/p7","state":"done","bytes":837000000,"total":837000000}""",
+                """{"id":"p6","name":"Los.Protegidos.1x06.DVB.XviD.[www.DivxTotaL.com].avi","file":"/x/p6","state":"done","bytes":799000000,"total":799000000}""",
+                d(157336, "Interstellar", "running", 6.3, 0.42), d(1396, "Breaking Bad", "paused", 1.3, 0.7, 3)
+            ).joinToString(",") + "]"
+        ).commit()
         // Si algo se queda dando vueltas, que se sepa dónde en vez de esperar sin fin
         val yo = Thread.currentThread()
         kotlin.concurrent.thread(isDaemon = true) {
@@ -79,6 +94,9 @@ abstract class Capturas {
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
     }
+
+    /** Al arrancar nada puede estar bajando: se le hace avanzar aquí. */
+    protected fun bajando() = Downloads.progress("d157336-1", 2_646_000_000, 6_300_000_000, 8_400_000)
 
     /** Deja pasar tiempo de verdad (red) y de animaciones a la vez. */
     protected fun espera(ms: Int) = repeat(ms / 16) { i ->
@@ -114,11 +132,11 @@ abstract class Capturas {
     }
 
     protected fun tactil(n: String, abajo: Boolean) {
-        espera(12000); foto("$n-1-inicio")
+        espera(12000); bajando(); foto("$n-1-inicio")
         // Las pestañas: abajo en el móvil, a la izquierda en lo ancho
         for (i in 1..4) {
             if (abajo) toca((i + 0.5) / 5, 0.965) else toca(0.03, listOf(0.0, 0.23, 0.33, 0.43, 0.53)[i])
-            espera(1200); foto("$n-${i + 1}-pestana")
+            espera(if (i == 3) 5000 else 1200); foto("$n-${i + 1}-pestana")
         }
     }
 }
@@ -230,5 +248,30 @@ class CapturasTeleEnlacesTest : Capturas() {
         val v = org.robolectric.shadows.ShadowDialog.getLatestDialog().window!!.decorView
         repeat(8) { v.draw(Canvas(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888))); espera(1000) }
         foto("tele-10-enlaces", v)
+    }
+}
+
+/** Descargas con el mando: lo que baja, lo que hay, su menú y los capítulos de una serie. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+class CapturasTeleDescargasTest : Capturas() {
+    @Test
+    fun recorrido() {
+        abrir(true)
+        espera(8000); bajando()
+        tecla(KeyEvent.KEYCODE_DPAD_LEFT, 2)
+        tecla(KeyEvent.KEYCODE_DPAD_DOWN, 3)
+        tecla(KeyEvent.KEYCODE_DPAD_CENTER)
+        espera(3000)
+        tecla(KeyEvent.KEYCODE_DPAD_RIGHT)
+        tecla(KeyEvent.KEYCODE_DPAD_DOWN)
+        foto("tele-11-descargas")
+        tecla(KeyEvent.KEYCODE_DPAD_DOWN, 3)
+        espera(1500)
+        foto("tele-12-descargas-abajo")
+        tecla(KeyEvent.KEYCODE_DPAD_CENTER)
+        espera(1500)
+        foto("tele-13-descargas-abierta")
     }
 }

@@ -262,3 +262,64 @@ class SpeedTest {
     @Test fun `la calidad que se anuncia`() =
         assertEquals(listOf("480p", "720p", "1080p", "4K"), listOf(3.0, 8.0, 20.0, 50.0).map { SpeedRules.best(it) })
 }
+
+class DownloadRulesTest {
+    private fun j(id: String, ctx: PlayCtx = PlayCtx(), state: String = Downloads.DONE, bytes: Long = 0, total: Long = 0, speed: Long = 0) =
+        Downloads.Job(id, "$id.mkv", "/x/$id", "", state = state, bytes = bytes, total = total, speed = speed, ctx = ctx)
+
+    @Test fun `del nombre de un fichero se saca el titulo`() {
+        assertEquals("Matrix", DownloadRules.cleanName("Matrix.1999.1080p.BluRay.mkv"))
+        assertEquals("El padrino", DownloadRules.cleanName("El padrino (1972) [4K].mp4"))
+        assertEquals("La serie", DownloadRules.cleanName("La_serie_S01E02_720p.mkv"))
+        assertEquals("1917", DownloadRules.cleanName("1917.2019.mkv"))
+        assertEquals("Los Protegidos", DownloadRules.cleanName("Los.Protegidos.1x07.DVB.XviD.[www.DivxTotaL.com].avi"))
+        assertEquals("Robots", DownloadRules.cleanName("RobotsM1080.www.newpct.com.mkv"))
+        assertEquals("The Imitation Game", DownloadRules.cleanName("The Imitation Game (2014) (1080p BluRay x265 10bit Tigole).mkv"))
+        assertEquals("Boda de Ana", DownloadRules.cleanName("Boda de Ana.mp4"))
+    }
+
+    @Test fun `cuanto queda`() {
+        assertEquals("5 min", DownloadRules.left(0, 300, 1))
+        assertEquals("1 h 10 min", DownloadRules.left(0, 4200, 1))
+        assertEquals("menos de 1 min", DownloadRules.left(990, 1000, 1))
+        assertEquals("", DownloadRules.left(0, 1000, 0))
+    }
+
+    @Test fun `lo que se dice mientras baja`() {
+        val mb = 1L shl 20
+        assertEquals("25 %  ·  quedan 1 min  ·  20 MB de 80 MB", DownloadRules.status(j("a", state = Downloads.RUNNING, bytes = 20 * mb, total = 80 * mb, speed = mb)))
+        assertEquals("Esperando a que haya wifi", DownloadRules.status(j("a", state = Downloads.QUEUED), waitingWifi = true))
+    }
+
+    private fun t(name: String, year: String, type: String = "movie") = Tmdb.Title(1, name, name, year, null, 0.0, type)
+
+    @Test fun `la caratula solo si el nombre es el mismo`() {
+        assertEquals("1999", DownloadRules.match("Matrix.1999.mkv", listOf(t("Matrix", "2021"), t("Matrix", "1999")))?.year)
+        assertEquals("Los protegidos", DownloadRules.match("Los.Protegidos.1x07.avi", listOf(t("Los protegidos", "2010", "series")))?.title)
+        assertNull(DownloadRules.match("1_3 El Problema de los 3 cuerpos _ Cixin Liu 2008 [Audiolibro].mp4", listOf(t("El problema de los 3 cuerpos", "2024"))))
+    }
+
+    @Test fun `continuar una descarga`() {
+        assertEquals(DownloadRules.Resume(500, 1000), DownloadRules.resume(206, "bytes 500-999/1000", 500, 500))
+        assertEquals(DownloadRules.Resume(500, 1000), DownloadRules.resume(206, null, 500, 500))
+        // Pide el final y le mandan el fichero entero: se escribe desde donde dice el servidor
+        assertEquals(DownloadRules.Resume(0, 1000), DownloadRules.resume(206, "bytes 0-999/1000", 1000, 1000))
+        assertEquals(DownloadRules.Resume(0, 1000), DownloadRules.resume(200, null, 1000, 500))
+        // The Imitation Game: el doble en disco, y la longitud en negativo
+        assertTrue(DownloadRules.resume(206, null, -4597370446, 9194740892).let { it.total == 4597370446 && it.tooMuch(9194740892) })
+        assertTrue(DownloadRules.resume(416, "bytes */1000", 0, 1500).tooMuch(1500))
+        assertFalse(DownloadRules.resume(416, "bytes */1000", 0, 1000).tooMuch(1000))
+        assertFalse(DownloadRules.resume(206, null, -1, 500).tooMuch(500))
+    }
+
+    @Test fun `una serie es una sola caratula con sus capitulos en orden`() {
+        fun ep(e: Int) = PlayCtx(7, "series", 1, e, "Serie")
+        val g = DownloadRules.groups(listOf(j("e2", ep(2)), j("peli", PlayCtx(9, "movie", name = "Peli")), j("e1", ep(1))))
+        assertEquals(listOf("s7", "peli"), g.map { it.key })
+        assertEquals(listOf(1, 2), g[0].jobs.map { it.ctx.episode })
+        // Sin saber qué serie es, por el nombre
+        val l = DownloadRules.groups(listOf(j("Los.Protegidos.1x07.DVB"), j("Los.Protegidos.1x06.DVB"), j("Boda")))
+        assertEquals(listOf(1, 2), l.map { it.jobs.size })
+        assertEquals("T1 E6", DownloadRules.episode(l[1].first))
+    }
+}

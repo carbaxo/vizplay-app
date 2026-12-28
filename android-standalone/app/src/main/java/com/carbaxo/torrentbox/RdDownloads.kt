@@ -1,6 +1,9 @@
 package com.carbaxo.torrentbox
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 
 /**
  * Puerta de entrada a las descargas.
@@ -34,4 +37,27 @@ object RdDownloads {
         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
         cm.restrictBackgroundStatus == android.net.ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
     }.getOrDefault(false)
+
+    /** La red de ahora cuenta datos (o no hay): con «solo wifi» la descarga espera. */
+    fun metered(ctx: Context): Boolean = runCatching {
+        (ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).isActiveNetworkMetered
+    }.getOrDefault(false)
+}
+
+/** Lo que hay en la cuenta de Real-Debrid, para las dos pantallas que lo enseñan. */
+object RdCloud {
+    var list by mutableStateOf<List<RealDebrid.Torrent>>(emptyList())
+    var error by mutableStateOf("")
+
+    fun refresh() {
+        // Refrescar mira TAMBIÉN la carpeta: si otra app (una de torrents, por
+        // ejemplo) ha dejado ahí un vídeo, aparece sin reiniciar VizPlay.
+        Downloads.rescan()
+        if (!RealDebrid.configured) { list = emptyList(); return }
+        RealDebrid.torrents { l, err ->
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                if (l != null) { list = l; error = "" } else error = err ?: ""
+            }
+        }
+    }
 }
