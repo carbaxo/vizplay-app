@@ -52,6 +52,18 @@ abstract class Capturas {
                 p("movie:680", "Pulp Fiction", 5400, 7), p("movie:603", "Matrix", 7100, 6)
             ).joinToString(",") + "]"
         ).commit()
+        // Si algo se queda dando vueltas, que se sepa dónde en vez de esperar sin fin
+        val yo = Thread.currentThread()
+        kotlin.concurrent.thread(isDaemon = true) {
+            Thread.sleep(75_000)
+            repeat(4) {
+                File("build/capturas").mkdirs()
+                File("build/capturas/atasco-${javaClass.simpleName}.txt")
+                    .appendText(yo.stackTrace.take(70).joinToString("\n") + "\n\n----\n\n")
+                Thread.sleep(700)
+            }
+            Runtime.getRuntime().halt(3)
+        }
         // Sin mapas de bits de hardware: no se pueden pintar en una imagen
         coil.Coil.setImageLoader(
             coil.ImageLoader.Builder(ctx).allowHardware(false).logger(coil.util.DebugLogger()).build()
