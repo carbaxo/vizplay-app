@@ -99,7 +99,11 @@ android {
     }
     testOptions {
         unitTests.isIncludeAndroidResources = true
-        unitTests.all { it.maxHeapSize = "3g" }
+        unitTests.all {
+            it.maxHeapSize = "3g"
+            it.setForkEvery(1)
+            it.maxParallelForks = 2
+        }
     }
     packaging {
         resources {

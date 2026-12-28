@@ -24,17 +24,15 @@ import java.time.Duration
  * pantalla, para revisar las proporciones sin tener los aparatos delante. Necesita red
  * y la clave de TMDB, así que solo corre si se pide:
  *
- *     CAPTURAS=1 ./gradlew testDebugUnitTest --tests '*CapturasTest' -PTMDB_KEY=…
+ *     CAPTURAS=1 ./gradlew testDebugUnitTest --tests '*Capturas*' -PTMDB_KEY=…
  *
- * Las deja en app/build/capturas.
+ * Las deja en app/build/capturas. Cada recorrido es una clase con su propio proceso
+ * (forkEvery): el reloj de Compose no sobrevive de una prueba a la siguiente.
  */
-@RunWith(RobolectricTestRunner::class)
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34])
-class CapturasTest {
+abstract class Capturas {
     private lateinit var a: MainActivity
 
-    private fun abrir(tele: Boolean) {
+    protected fun abrir(tele: Boolean) {
         assumeTrue(System.getenv("CAPTURAS") == "1")
         val ctx = RuntimeEnvironment.getApplication()
         if (tele) shadowOf(ctx.packageManager).setSystemFeature("android.software.leanback", true)
@@ -49,16 +47,21 @@ class CapturasTest {
                 p("movie:680", "Pulp Fiction", 5400, 7), p("movie:603", "Matrix", 7100, 6)
             ).joinToString(",") + "]"
         ).commit()
+        // Sin mapas de bits de hardware: no se pueden pintar en una imagen
+        coil.Coil.setImageLoader(
+            coil.ImageLoader.Builder(ctx).allowHardware(false).logger(coil.util.DebugLogger()).build()
+        )
+        org.robolectric.shadows.ShadowLog.stream = System.out
         a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
     }
 
     /** Deja pasar tiempo de verdad (red) y de animaciones a la vez. */
-    private fun espera(ms: Int) = repeat(ms / 50) {
+    protected fun espera(ms: Int) = repeat(ms / 50) {
         Thread.sleep(50)
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
     }
 
-    private fun foto(nombre: String) {
+    protected fun foto(nombre: String) {
         val v = a.window.decorView
         val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
         v.draw(Canvas(b))
@@ -66,14 +69,14 @@ class CapturasTest {
         f.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 80, it) }
     }
 
-    private fun tecla(k: Int, veces: Int = 1) = repeat(veces) {
+    protected fun tecla(k: Int, veces: Int = 1) = repeat(veces) {
         a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, k))
         a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, k))
         espera(400)
     }
 
     /** En fracciones de la pantalla. */
-    private fun toca(x: Double, y: Double) {
+    protected fun toca(x: Double, y: Double) {
         val v = a.window.decorView
         val t = SystemClock.uptimeMillis()
         for (ac in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
@@ -82,7 +85,7 @@ class CapturasTest {
         }
     }
 
-    private fun tactil(n: String, abajo: Boolean) {
+    protected fun tactil(n: String, abajo: Boolean) {
         espera(9000); foto("$n-1-inicio")
         // Las pestañas: abajo en el móvil, a la izquierda en lo ancho
         for (i in 1..4) {
@@ -90,21 +93,33 @@ class CapturasTest {
             espera(1200); foto("$n-${i + 1}-pestana")
         }
     }
+}
 
-    @Test @Config(qualifiers = "w411dp-h891dp-port-xhdpi")
-    fun movil() { abrir(false); tactil("movil", true) }
-
-    @Test @Config(qualifiers = "w411dp-h891dp-port-xhdpi")
-    fun movilFicha() {
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-port-xhdpi")
+class CapturasMovilTest : Capturas() {
+    @Test
+    fun recorrido() {
+        abrir(false); tactil("movil", true) }
+        
+        @Test @Config(qualifiers = "w411dp-h891dp-port-xhdpi")
+        fun movilFicha() {
         abrir(false); espera(9000)
         toca(0.5, 0.2); espera(9000); foto("movil-6-pelicula")
     }
+}
 
-    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi")
-    fun tableta() { abrir(false); tactil("tableta", false) }
-
-    @Test @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
-    fun tele() {
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w1280dp-h800dp-land-mdpi")
+class CapturasTabletaTest : Capturas() {
+    @Test
+    fun recorrido() {
+        abrir(false); tactil("tableta", false) }
+        
+        @Test @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
+        fun tele() {
         abrir(true); espera(9000); foto("tele-1-inicio")
         tecla(KeyEvent.KEYCODE_DPAD_RIGHT); foto("tele-2-derecha")
         tecla(KeyEvent.KEYCODE_DPAD_DOWN, 2); espera(1500); foto("tele-3-abajo")
@@ -114,9 +129,14 @@ class CapturasTest {
         tecla(KeyEvent.KEYCODE_DPAD_LEFT, 3); espera(800); foto("tele-7-menu")
         tecla(KeyEvent.KEYCODE_DPAD_DOWN); tecla(KeyEvent.KEYCODE_DPAD_CENTER); espera(1500); foto("tele-8-buscar")
     }
+}
 
-    @Test @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
-    fun teleSerie() {
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+class CapturasTeleSerieTest : Capturas() {
+    @Test
+    fun recorrido() {
         abrir(true); espera(9000)
         tecla(KeyEvent.KEYCODE_DPAD_RIGHT); tecla(KeyEvent.KEYCODE_DPAD_CENTER); espera(9000); foto("tele-9-serie")
         tecla(KeyEvent.KEYCODE_DPAD_DOWN, 3); foto("tele-9b-episodios")

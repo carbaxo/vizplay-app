@@ -90,11 +90,12 @@ jobs:
         if: contains(github.event.head_commit.message, '[capturas]')
         continue-on-error: true
         run: |
-          CAPTURAS=1 ./gradlew testDebugUnitTest --tests '*CapturasTest' --no-daemon -PTMDB_KEY="${{ secrets.TMDB_KEY }}" || true
+          CAPTURAS=1 ./gradlew testDebugUnitTest --tests '*Capturas*' --no-daemon -PTMDB_KEY="${{ secrets.TMDB_KEY }}" || true
           python3 - <<'PY'
           import re, glob
           for f in glob.glob('app/build/test-results/testDebugUnitTest/*Capturas*.xml'):
-              print(re.sub(r'(\n\s+at (?!com\.carbaxo).*)+', '', open(f).read())[:6000])
+              print(re.sub(r'(\n\s+at (?!com\.carbaxo).*)+', '', open(f).read())[:2500])
+              t = open(f).read(); print("\n".join(re.findall(r".*(?:RealImageLoader|Exception|🚨).*", t)[:12]))
           PY
           for f in app/build/capturas/*.jpg; do echo "IMG $(basename "$f")"; base64 -w 3000 "$f" | sed 's/^/B64 /'; done
 
