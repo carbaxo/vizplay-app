@@ -67,13 +67,7 @@ abstract class Capturas {
         }
         // Sin mapas de bits de hardware: no se pueden pintar en una imagen
         coil.Coil.setImageLoader(
-            coil.ImageLoader.Builder(ctx).allowHardware(false).eventListener(object : coil.EventListener {
-                override fun onStart(request: coil.request.ImageRequest) = traza("pide ${request.data}")
-                override fun onSuccess(request: coil.request.ImageRequest, result: coil.request.SuccessResult) =
-                    traza("llega ${request.data} ${result.drawable.intrinsicWidth}x${result.drawable.intrinsicHeight}")
-                override fun onError(request: coil.request.ImageRequest, result: coil.request.ErrorResult) =
-                    traza("falla ${request.data} ${result.throwable}")
-            }).build()
+            coil.ImageLoader.Builder(ctx).allowHardware(false).build()
         )
         org.robolectric.shadows.ShadowLog.stream = System.out
         // Una tele no tiene modo táctil; con él puesto, Compose no enfoca nada
@@ -95,11 +89,7 @@ abstract class Capturas {
     }
     private val lienzo by lazy { Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888) }
 
-    protected fun traza(t: String) =
-        println("RealImageLoader ${javaClass.simpleName} ${System.currentTimeMillis() % 1000000} $t")
-
     protected fun foto(nombre: String) {
-        traza("FOTO $nombre")
         val v = a.window.decorView
         val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
         v.draw(Canvas(b))
@@ -108,8 +98,7 @@ abstract class Capturas {
     }
 
     protected fun tecla(k: Int, veces: Int = 1) = repeat(veces) {
-        val si = a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, k))
-        traza("FOTO tecla $k atendida=$si foco=${a.currentFocus?.javaClass?.simpleName}")
+        a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, k))
         a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, k))
         espera(700)
     }
@@ -156,8 +145,6 @@ class CapturasMovilFichaTest : Capturas() {
         toca(0.5, 0.2)
         espera(12000)
         foto("movil-6-pelicula")
-        espera(12000)
-        foto("movil-7-pelicula")
     }
 }
 
@@ -220,7 +207,8 @@ class CapturasTeleSerieTest : Capturas() {
         tecla(KeyEvent.KEYCODE_DPAD_CENTER)
         espera(12000)
         foto("tele-9-serie")
-        tecla(KeyEvent.KEYCODE_DPAD_DOWN, 3)
+        tecla(KeyEvent.KEYCODE_DPAD_RIGHT)
+        tecla(KeyEvent.KEYCODE_DPAD_DOWN)
         foto("tele-9b-episodios")
     }
 }
