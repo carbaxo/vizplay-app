@@ -50,7 +50,7 @@ private data class Prep(
 )
 
 /** Los enlaces de una película o de UN capítulo. */
-private class Links(val season: Int?, val episode: Int?, val label: String) {
+private class FoundLinks(val season: Int?, val episode: Int?, val label: String) {
     var list by mutableStateOf<List<Search.Result>>(emptyList())
     var loading by mutableStateOf(true)
     var errors by mutableStateOf<List<String>>(emptyList())
@@ -121,14 +121,14 @@ fun DetailScreen(
     // ------------------------------------------------------------------
     //  Buscar enlaces
     // ------------------------------------------------------------------
-    var links by remember { mutableStateOf<Links?>(null) }
+    var links by remember { mutableStateOf<FoundLinks?>(null) }
     var panel by remember { mutableStateOf(false) }
     val stop = remember { arrayOf<() -> Unit>({}) }
 
-    fun find(s: Int?, e: Int?): Links {
+    fun find(s: Int?, e: Int?): FoundLinks {
         links?.let { if (it.season == s && it.episode == e && (it.loading || it.list.isNotEmpty())) return it }
         stop[0]()
-        val l = Links(s, e, if (e != null) "T$s E$e" else "")
+        val l = FoundLinks(s, e, if (e != null) "T$s E$e" else "")
         links = l
         stop[0] = Sources.search(title.type, title.title, imdb, s, e) { list, done, errs ->
             l.list = list; l.loading = !done; l.errors = errs
