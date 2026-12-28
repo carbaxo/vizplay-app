@@ -158,6 +158,11 @@ dependencies {
     implementation("com.google.firebase:firebase-firestore")
     implementation("com.google.android.gms:play-services-auth:21.2.0")
 
+    // Entrar con un QR: pintarlo (zxing) y leerlo (el lector de Google, que no pide
+    // permiso de cámara)
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+
     // Pruebas de las reglas (visto, packs, qué se manda a la tele): sin Android
     testImplementation("junit:junit:4.13.2")
     testImplementation("androidx.work:work-testing:2.9.1")

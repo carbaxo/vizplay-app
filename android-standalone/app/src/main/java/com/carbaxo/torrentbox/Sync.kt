@@ -217,6 +217,47 @@ object Sync {
         }
     }
 
+    // ------------------------------------------------------------------
+    //  Entrar en otro aparato con un QR (ver QrLogin)
+    // ------------------------------------------------------------------
+
+    /** Se ha entrado con Google: se puede pasar la sesión sin pedir la contraseña. */
+    val withGoogle: Boolean
+        get() = googleEnabled && FirebaseAuth.getInstance().currentUser?.providerData
+            ?.any { it.providerId == GoogleAuthProvider.PROVIDER_ID } == true
+
+    /** Lo que necesita el otro aparato para entrar con esta cuenta. */
+    fun session(pass: String, onDone: (org.json.JSONObject?, String?) -> Unit) {
+        val user = FirebaseAuth.getInstance().currentUser ?: return onDone(null, "Primero entra con tu cuenta en este móvil.")
+        if (!withGoogle) return onDone(org.json.JSONObject().put("email", user.email).put("pass", pass), null)
+        // El permiso de Google caduca en una hora: se pide uno nuevo en el momento
+        val c = gsc ?: return onDone(null, "Google no está disponible.")
+        c.silentSignIn().addOnCompleteListener { t ->
+            val a = if (t.isSuccessful) t.result else null
+            when {
+                a?.idToken == null -> onDone(null, "Google pide que vuelvas a entrar en este móvil: cierra la sesión en Ajustes, entra otra vez y repite.")
+                !a.email.equals(user.providerData.firstOrNull { it.providerId == GoogleAuthProvider.PROVIDER_ID }?.email, true) ->
+                    onDone(null, "La cuenta de Google de este móvil ha cambiado. Vuelve a entrar en Ajustes.")
+                else -> onDone(org.json.JSONObject().put("google", a.idToken), null)
+            }
+        }
+    }
+
+    /** En el aparato nuevo: entra con lo que ha mandado el móvil. null = bien. */
+    fun signInWith(m: org.json.JSONObject, onDone: (String?) -> Unit) {
+        val token = m.optString("google")
+        if (token.isBlank()) return signInEmail(m.optString("email"), m.optString("pass")) { ok, err ->
+            onDone(if (ok) null else err ?: "No se pudo iniciar sesión.")
+        }
+        FirebaseAuth.getInstance().signInWithCredential(GoogleAuthProvider.getCredential(token, null)).addOnCompleteListener { t ->
+            if (t.isSuccessful) {
+                email = FirebaseAuth.getInstance().currentUser?.email
+                loadDoc()
+                onDone(null)
+            } else onDone(authError(t.exception))
+        }
+    }
+
     /**
      * Traduce los fallos del botón de Google.
      *

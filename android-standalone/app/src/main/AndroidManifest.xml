@@ -80,6 +80,13 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="magnet" />
             </intent-filter>
+            <!-- El QR para entrar en otro aparato, leído con la cámara del móvil -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="vizplay" android:host="entrar" />
+            </intent-filter>
             <!-- "Compartir con VizPlay" un magnet o un enlace -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

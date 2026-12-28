@@ -140,6 +140,8 @@ class MainActivity : AppCompatActivity() {
             Intent.ACTION_SEND -> i.getStringExtra(Intent.EXTRA_TEXT)
             else -> null
         } ?: return
+        // El QR de otro aparato, leído con la cámara del móvil
+        if (QrLogin.offer(text)) return
         // Un enlace de YouTube NO va al buzón de magnets: se añade a «En directo».
         // Compartir desde la app de YouTube es la forma cómoda de añadir un canal
         // —en la tele, teclear una URL con el mando es inviable— y de paso el
@@ -294,6 +296,8 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit) {
     LaunchedEffect(MagnetInbox.pending) {
         if (MagnetInbox.pending != null) { detail = null; showCastScreen = false; tab = Tab.LIBRARY }
     }
+
+    QrConfirm()
 
     // --- ¿Con qué reproductor? (modo "preguntar cada vez") ---
     askPlayer?.let { (url, c) ->
@@ -747,6 +751,8 @@ fun SettingsScreen() {
                             "Real-Debrid en todos tus dispositivos (y compartidos con la app del PC).",
                         color = Muted, style = MaterialTheme.typography.bodySmall
                     )
+                    // Lo primero: con el móvil a mano no hay que escribir nada
+                    QrLoginButton()
                     // --- Email y contraseña (sin depender de Google) ---
                     var mail by remember { mutableStateOf("") }
                     var pass by remember { mutableStateOf("") }
@@ -824,6 +830,7 @@ fun SettingsScreen() {
                 } else {
                     Text("👤 ${Sync.email}", style = MaterialTheme.typography.bodyMedium)
                     if (Sync.loading) Text("Sincronizando…", color = Muted, style = MaterialTheme.typography.labelSmall)
+                    QrScanButton()
                     // Estado del formulario de crear/editar perfil
                     var editingId by remember { mutableStateOf<String?>(null) }
                     var showForm by remember { mutableStateOf(false) }

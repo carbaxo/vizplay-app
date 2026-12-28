@@ -118,6 +118,15 @@ abstract class Capturas {
         f.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 80, it) }
     }
 
+    /** Un diálogo es una ventana aparte: se pinta esa y no la de la pantalla. */
+    protected fun dialogo(nombre: String, c: @androidx.compose.runtime.Composable () -> Unit) {
+        a.setContent { VizTheme { c() } }
+        espera(1000)
+        val v = org.robolectric.shadows.ShadowDialog.getLatestDialog().window!!.decorView
+        repeat(8) { v.draw(Canvas(lienzo)); espera(500) }
+        foto(nombre, v)
+    }
+
     protected fun tecla(k: Int, veces: Int = 1) = repeat(veces) {
         a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, k))
         a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, k))
@@ -301,5 +310,32 @@ class CapturasMovilSerieTest : Capturas() {
         toca(0.18, 0.55)
         espera(1500)
         foto("movil-8-serie-descargada")
+    }
+}
+
+/** Entrar con un QR: el código en la tele. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+class CapturasTeleQrTest : Capturas() {
+    @Test
+    fun recorrido() {
+        abrir(true)
+        dialogo("tele-14-qr") { QrLoginDialog {} }
+    }
+}
+
+/** Entrar con un QR: el código en la tablet y la confirmación en el móvil. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-port-xhdpi")
+class CapturasMovilQrTest : Capturas() {
+    @Test
+    fun recorrido() {
+        abrir(false)
+        dialogo("movil-9-qr") { QrLoginDialog {} }
+        Sync.email = "ejemplo@correo.com"
+        QrLogin.offer(QrLogin.text(QrLogin.Target("192.168.1.20", 4000, ByteArray(32), "Tablet")))
+        dialogo("movil-10-qr-confirmar") { QrConfirm() }
     }
 }

@@ -47,7 +47,7 @@ object CastProxy {
     fun init(ctx: Context) { app = ctx.applicationContext }
 
     /** Dirección del móvil en la red donde está la tele, o null si no está en ninguna. */
-    private fun localIp(): String? = runCatching {
+    fun localIp(): String? = runCatching {
         NetworkInterface.getNetworkInterfaces().toList()
             .filter { it.isUp && !it.isLoopback && !it.isVirtual }
             // La wifi primero; una VPN o los datos móviles no llegan a la tele
