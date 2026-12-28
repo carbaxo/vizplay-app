@@ -4,9 +4,11 @@ con los que se comprobó en Android (comentario de `Search.episodeFit`).
 
     .venv\\Scripts\\python -m unittest discover -s escritorio/tests
 """
+import http.server
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -14,7 +16,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 os.environ["VIZPLAY_DATA"] = tempfile.mkdtemp(prefix="vizplay-test-")
 
-from escritorio.nucleo import almacen, fuentes, lang, links, motores, packs, prefs, realdebrid, sync, velocidad, watch_store  # noqa: E402
+from escritorio.nucleo import (almacen, downloads, fuentes, lang, links, motores, nombres, packs, prefs, realdebrid, sync,  # noqa: E402
+                               tmdb, velocidad, watch_store)
 from escritorio.nucleo import search as S  # noqa: E402
 
 prefs.init()
@@ -299,6 +302,54 @@ class Velocidad(unittest.TestCase):
 
     def test_viendo_algo_no_se_mide(self):
         self.assertEqual(self._ver(1, self.lista, medir=False)[1], 0)
+
+
+class Descargas(unittest.TestCase):
+    """Las mismas reglas que DownloadRules.kt y DownloadWorkerTest.kt."""
+
+    def test_nombres(self):
+        for fichero, t in (("Matrix.1999.1080p.BluRay.mkv", "Matrix"), ("El padrino (1972) [4K].mp4", "El padrino"),
+                           ("Los.Protegidos.1x07.DVB.XviD.[www.DivxTotaL.com].avi", "Los Protegidos"),
+                           ("RobotsM1080.www.newpct.com.mkv", "Robots"), ("1917.2019.mkv", "1917"),
+                           ("The Imitation Game (2014) (1080p BluRay x265 10bit Tigole).mkv", "The Imitation Game")):
+            self.assertEqual(nombres.limpio(fichero), t)
+
+    def test_caratula_solo_si_es_el_mismo(self):
+        def t(n, a, tipo="movie"):
+            return tmdb.Title(1, n, n, a, None, 0, tipo)
+        self.assertEqual(nombres.casar("Matrix.1999.mkv", [t("Matrix", "2021"), t("Matrix", "1999")]).year, "1999")
+        self.assertIsNone(nombres.casar("1_3 El Problema de los 3 cuerpos _ Cixin Liu 2008 [Audiolibro].mp4",
+                                        [t("El problema de los 3 cuerpos", "2024")]))
+
+    def test_descarga_de_verdad(self):
+        """Contra un servidor local que, pasado el final, contesta con la longitud en negativo."""
+        video = bytes((i * 31 + i // 977) % 256 for i in range(600_000))
+
+        class Srv(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                a, _, b = (self.headers.get("Range") or "bytes=0-")[6:].partition("-")
+                a, b = int(a), int(b or len(video) - 1)
+                self.send_response(206 if self.headers.get("Range") else 200)
+                self.send_header("Content-Length", str(b + 1 - a))
+                self.end_headers()
+                self.wfile.write(video[a:b + 1])
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Srv)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(downloads, "_save"):
+            for nombre, hay in (("nueva", b""), ("a-medias", video[:200_000]), ("el-doble", video * 2), ("otra-cosa", b"7" * 900_000)):
+                f = Path(d) / nombre
+                f.write_bytes(hay)
+                downloads._jobs[:] = [{"id": nombre, "name": nombre, "file": str(f), "url": f"http://127.0.0.1:{srv.server_port}/v",
+                                       "magnet": "", "bytes": 0, "total": 0, "state": "queued", "error": ""}]
+                downloads._descargar(nombre)
+                self.assertEqual(downloads.get(nombre)["state"], "done", nombre)
+                self.assertEqual(f.read_bytes(), video, nombre)
+        downloads._jobs.clear()
+        srv.shutdown()
+        srv.server_close()
 
 
 class Firestore(unittest.TestCase):

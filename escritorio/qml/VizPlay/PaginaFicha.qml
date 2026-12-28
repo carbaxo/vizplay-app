@@ -138,6 +138,9 @@ Item {
     property var ctxVer: ({})
     function ver(s, e, nombre) {
         errorVer = ""
+        // Ya descargado: no se gasta internet
+        const hay = App.descargaDe(titulo.tmdbId, s, e)
+        if (hay && hay.state === "done") { App.reproducir(Object.assign({}, ctxDe(s, e, nombre), { url: backend.urlLocal(hay.file) })); return }
         viendo = "Buscando…"
         const n = ++intentoVer
         ctxVer = ctxDe(s, e, nombre)
@@ -158,6 +161,49 @@ Item {
         const ep = s === temporada ? episodios.find(x => x.episode === e) : null
         return ep && ep.runtime || 0
     }
+    // Descargar, eligiendo el enlace solo. Si ya está en ello, a verlo
+    property string bajando: ""        // lo que está haciendo ("" = nada)
+    function descargar(s, e) {
+        if (App.descargaDe(titulo.tmdbId, s, e)) { App.irA(App.pagDescargas); return }
+        errorVer = ""
+        bajando = "Buscando…"
+        App.llamar("descargar", datosDescarga({ season: s > 0 ? s : null, episode: e > 0 ? e : null, minutos: minutosDe(s, e) }), function (m) {
+            if (m.ok && !m.fin) { ficha.bajando = m.data.estado; return }
+            ficha.bajando = ""
+            const err = m.ok ? m.data.error : m.error
+            if (err) ficha.errorVer = err
+            else App.aviso("Descargando. Lo tienes en Descargas.")
+        })
+    }
+    function datosDescarga(mas) {
+        return Object.assign({ title: d.title || titulo.title, type: titulo.type, tmdbId: titulo.tmdbId, imdb: imdb || null,
+                               poster: d.poster || titulo.poster || null }, mas)
+    }
+    readonly property var faltan: serie ? episodios.filter(x => !(x.airDate > new Date().toISOString().slice(0, 10)) && !App.descargaDe(titulo.tmdbId, temporada, x.episode)) : []
+    readonly property var preparando: App.st.temporada && App.st.temporada.tmdbId === titulo.tmdbId && App.st.temporada.season === temporada ? App.st.temporada : null
+    function descargarTemporada(eps) {
+        App.llamar("temporada", datosDescarga({ season: temporada, episodes: eps.map(x => ({ episode: x.episode, runtime: x.runtime || 0 })) }), function (m) {
+            const r = m.ok ? m.data : { error: m.error }
+            if (r.error) App.aviso(r.error)
+            else if (r.fallos.length > 0) App.aviso("Sin enlace para los capítulos: " + r.fallos.join(", "))
+        })
+    }
+    Dialogo {
+        id: dialogoTemporada
+        readonly property var sinVer: ficha.faltan.filter(x => !App.vistoEpisodio(ficha.titulo.tmdbId, ficha.temporada, x.episode))
+        titulo: "Descargar la temporada " + ficha.temporada
+        Etiqueta { Layout.fillWidth: true; text: "Se elige el mejor enlace de cada capítulo. Quedan " + App.st.freeSpace + " libres."; secundario: true }
+        pie: [
+            Boton { text: "Todo lo que falta (" + ficha.faltan.length + ")"; icono: "descargar"; onClicked: { dialogoTemporada.close(); ficha.descargarTemporada(ficha.faltan) } },
+            Boton {
+                visible: dialogoTemporada.sinVer.length > 0 && dialogoTemporada.sinVer.length < ficha.faltan.length
+                text: "Solo sin ver (" + dialogoTemporada.sinVer.length + ")"; tipo: "secundario"
+                onClicked: { dialogoTemporada.close(); ficha.descargarTemporada(dialogoTemporada.sinVer) }
+            },
+            Boton { text: "Cancelar"; tipo: "texto"; onClicked: dialogoTemporada.close() }
+        ]
+    }
+
     function cancelarVer() { intentoVer++; viendo = "" }
     function marcar(s, e, visto) {
         const c = ctxDe(s, e, "")
@@ -308,6 +354,21 @@ Item {
                     onClicked: ficha.cancelarVer()
                 }
                 Boton {
+                    readonly property var dl: ficha.titulo ? App.descargaDe(ficha.titulo.tmdbId, -1, -1) : null
+                    visible: !ficha.serie
+                    text: ficha.bajando !== "" ? ficha.bajando : App.textoDescarga(dl)
+                    cargando: ficha.bajando !== ""
+                    icono: dl && dl.state === "done" ? "ok" : "descargar"; tipo: "secundario"
+                    enabled: App.rd && !cargando
+                    topPadding: Tema.px(14); bottomPadding: Tema.px(14)
+                    onClicked: ficha.descargar(-1, -1)
+                    Barra {
+                        visible: !!parent.dl && parent.dl.state !== "done"
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                        valor: parent.dl ? parent.dl.pct : 0
+                    }
+                }
+                Boton {
                     readonly property bool visto: App.vistoTitulo(ficha.titulo)
                     visible: !ficha.serie
                     text: visto ? "Vista" : "Marcar como vista"
@@ -375,6 +436,15 @@ Item {
                     }
                 }
             }
+            Boton {
+                visible: ficha.serie && ficha.episodios.length > 0
+                enabled: App.rd && (ficha.preparando !== null || !App.st.temporada)
+                tipo: "secundario"
+                icono: ficha.preparando ? "cerrar" : ficha.faltan.length === 0 ? "ok" : "descargar"
+                text: ficha.preparando ? "Buscando enlaces: " + ficha.preparando.hechos + " de " + ficha.preparando.total + "  ·  Parar"
+                    : ficha.faltan.length === 0 ? "Temporada " + ficha.temporada + " en Descargas" : "Descargar temporada " + ficha.temporada
+                onClicked: ficha.preparando ? App.llamar("temporadaParar", {}) : ficha.faltan.length === 0 ? App.irA(App.pagDescargas) : dialogoTemporada.open()
+            }
             Etiqueta {
                 visible: ficha.serie && ficha.episodios.length > 0
                 text: "Pulsa un episodio para verlo. Con «Enlaces» eliges tú la fuente."
@@ -438,6 +508,14 @@ Item {
                                     secundario: true; estilo: "labelSmall"
                                     maximumLineCount: 2
                                 }
+                            }
+                            Boton {
+                                readonly property var dl: App.descargaDe(ficha.titulo.tmdbId, ficha.temporada, ep.modelData.episode)
+                                compacto: true; tipo: "texto"
+                                enabled: App.rd && ficha.bajando === ""
+                                icono: dl && dl.state === "done" ? "ok" : "descargar"
+                                text: dl && dl.state === "done" ? "Descargado" : App.textoDescarga(dl)
+                                onClicked: ficha.descargar(ficha.temporada, ep.modelData.episode)
                             }
                             Boton {
                                 compacto: true; tipo: "texto"

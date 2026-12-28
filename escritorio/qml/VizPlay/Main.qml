@@ -89,7 +89,8 @@ ApplicationWindow {
         const capa = ventana.Overlay.overlay
         if (capa) for (let i = 0; i < capa.children.length; i++) if (capa.children[i].visible) return
         if (ficha) { ficha = null; return }
-        if (pagina === 0 && descubrir.item && descubrir.item.atras()) return
+        const dentro = ({ 0: descubrir, 2: biblioteca, 3: descargas })[pagina]
+        if (dentro && dentro.item && dentro.item.atras()) return
         pagina = 0
     }
 
@@ -160,6 +161,15 @@ ApplicationWindow {
                                 estilo: "bodyLarge"
                                 color: ventana.pagina === sec.index ? "white" : Tema.dim
                                 font.weight: ventana.pagina === sec.index ? Font.Bold : Font.Normal
+                            }
+                            // Cuántas descargas hay en marcha
+                            Rectangle {
+                                readonly property int n: sec.index === App.pagDescargas ? (App.st.downloads || []).filter(d => d.state === "running" || d.state === "queued").length : 0
+                                visible: n > 0
+                                implicitWidth: Math.max(implicitHeight, num.implicitWidth + Tema.px(12)); implicitHeight: Tema.px(22)
+                                radius: height / 2
+                                color: Tema.accent
+                                Etiqueta { id: num; anchors.centerIn: parent; text: parent.n; estilo: "labelSmall" }
                             }
                         }
                     }
@@ -232,8 +242,8 @@ ApplicationWindow {
                 visible: !ventana.ficha
                 Loader { id: descubrir; sourceComponent: PaginaDescubrir {} }
                 Loader { id: buscar; sourceComponent: PaginaBuscar {} }
-                Loader { active: ventana.pagina === 2 || item !== null; sourceComponent: PaginaBiblioteca {} }
-                Loader { active: ventana.pagina === App.pagDescargas || item !== null; sourceComponent: PaginaDescargas {} }
+                Loader { id: biblioteca; active: ventana.pagina === 2 || item !== null; sourceComponent: PaginaBiblioteca {} }
+                Loader { id: descargas; active: ventana.pagina === App.pagDescargas || item !== null; sourceComponent: PaginaDescargas {} }
                 Loader { active: ventana.pagina === App.pagAjustes || item !== null; sourceComponent: PaginaAjustes {} }
             }
             Loader {

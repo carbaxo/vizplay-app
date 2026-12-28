@@ -49,6 +49,7 @@ def main() -> int:
         ("02-buscar", lambda: ventana.setProperty("pagina", 1)),
         ("03-biblioteca", lambda: ventana.setProperty("pagina", 2)),
         ("03b-descargas", lambda: ventana.setProperty("pagina", 3)),
+        ("03c-descargas-serie", lambda: _abrir_serie(ventana)),
         ("04-ajustes", lambda: ventana.setProperty("pagina", 4)),
     ]
     if demo and not ficha:
@@ -99,6 +100,16 @@ def main() -> int:
 
     QTimer.singleShot(100, siguiente)
     return app.exec()
+
+
+def _abrir_serie(ventana) -> None:
+    """La primera serie que haya descargada, si hay alguna."""
+    from PySide6.QtCore import QObject
+    from .nucleo import downloads
+    d = next((d for d in downloads.lista() if d["clase"] == "serie"), None)
+    pag = ventana.findChild(QObject, "descargas")
+    if d and pag:
+        pag.setProperty("abierta", d["grupo"])
 
 
 def _modo_demo() -> None:

@@ -1985,7 +1985,7 @@ function updateGlobalStats () {
 // se eligen las fuentes) en el episodio correcto, igual que la app Android.
 let lastContinueHtml = ''
 
-const continueList = () => H ? H.continueItems(MY.progress, (id) => SERIES_EPISODES[id] || null).filter((i) => i.prog.type === CATALOG_TYPE).slice(0, 20) : []
+const continueList = () => H ? H.continueItems(MY.progress, (id) => SERIES_EPISODES[id] || null).filter((i) => !CONFIG.catalogs || i.prog.type === CATALOG_TYPE).slice(0, 20) : []
 
 // Para ofrecer el capítulo siguiente hay que saber cuántos hay emitidos
 async function loadContinueEpisodes () {

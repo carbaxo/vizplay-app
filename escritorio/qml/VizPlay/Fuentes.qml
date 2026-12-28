@@ -320,7 +320,7 @@ ColumnLayout {
             Boton {
                 visible: !!(f.prep && f.prep.error && f.prep.error.indexOf("bloqueados por copyright") < 0 && f.prep.magnet.indexOf("magnet:") === 0)
                 text: "Añadirlo a Real-Debrid"; tipo: "secundario"
-                onClicked: { App.pegarEnDescargas(f.prep.magnet); f.prep = null }
+                onClicked: { App.pegarMagnet(f.prep.magnet); f.prep = null }
             },
             // Mientras RD lo baja no hay que quedarse mirando: sigue solo
             Boton {

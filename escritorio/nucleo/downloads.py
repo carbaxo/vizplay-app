@@ -22,7 +22,7 @@ from typing import Callable
 
 import requests
 
-from . import almacen, prefs, realdebrid
+from . import almacen, nombres, prefs, realdebrid, tmdb
 from .red import AGENTE, sesion
 
 QUEUED, RUNNING, PAUSED, DONE, ERROR = "queued", "running", "paused", "done", "error"
@@ -84,7 +84,7 @@ def _adopt_loose_files() -> None:
         rutas = {str(Path(j["file"]).resolve()).lower() for j in _jobs if j.get("file")}
         ahora = time.time()
         for f in carpeta.iterdir():
-            if not f.is_file() or not _VIDEO_EXT.search(f.name) or f.stat().st_size <= 0:
+            if not f.is_file() or not _VIDEO_EXT.search(f.name) or f.stat().st_size < nombres.MINIMO:
                 continue
             if str(f.resolve()).lower() in rutas:
                 continue
@@ -111,8 +111,43 @@ def lista() -> list[dict]:
             d = dict(j)
             d.setdefault("speed", 0)
             d["pct"] = min(1.0, j["bytes"] / j["total"]) if j.get("total") else 0.0
+            d.update(nombres.ficha(j))
             out.append(d)
         return out
+
+
+def buscar(tmdb_id: int, season: int | None, episode: int | None) -> dict | None:
+    """La descarga de ESTE título o capítulo, si la hay y está entera."""
+    for d in lista():
+        c = d.get("ctx") or {}
+        if c.get("tmdbId") == tmdb_id and not d["rota"] and (c.get("season") or 0, c.get("episode") or 0) == (season or 0, episode or 0):
+            return d
+    return None
+
+
+def poner_caratulas() -> None:
+    """Carátula para lo que llegó sin ella (vídeos de la carpeta, descargas de antes): se busca
+    el título por el nombre del fichero, una vez por fichero."""
+    if not tmdb.has_key() or not _caratulas.acquire(blocking=False):
+        return
+    try:
+        with _lock:
+            faltan = [dict(j) for j in _jobs if ((j.get("ctx") or {}).get("tmdbId") or 0) <= 0 and not j.get("mirado")]
+        for j in faltan:
+            ep = nombres.numero(j)
+            t = nombres.casar(j["name"], tmdb.search_text(nombres.limpio(j["name"]), "series" if ep else "movie"))
+            cambios = {"mirado": True}
+            if t:
+                cambios["ctx"] = {"tmdbId": t.tmdbId, "type": t.type, "season": ep[0] if ep else None, "episode": ep[1] if ep else None,
+                                  "name": t.title, "poster": t.poster, "subtitle": f"T{ep[0]} · E{ep[1]}" if ep else ""}
+            _edit(j["id"], **cambios)
+    except Exception:  # noqa: BLE001 - sin red: otra vez será
+        pass
+    finally:
+        _caratulas.release()
+
+
+_caratulas = threading.Lock()
 
 
 def get(jid: str) -> dict | None:
@@ -236,7 +271,8 @@ def active_count() -> int:
 
 def _arrancar_cola() -> None:
     with _lock:
-        corriendo = sum(1 for jid, h in _hilos.items() if h.is_alive())
+        # El hilo que está acabando llama aquí para dar paso a la siguiente: no cuenta
+        corriendo = sum(1 for h in _hilos.values() if h.is_alive() and h is not threading.current_thread())
         for j in reversed(_jobs):   # las más antiguas primero
             if corriendo >= _MAX_A_LA_VEZ:
                 break
@@ -281,7 +317,8 @@ def _worker(jid: str) -> None:
     try:
         _descargar(jid)
     except Exception as e:  # noqa: BLE001 - un fallo raro no puede matar la app
-        _edit(jid, state=ERROR, error=f"Error de descarga: {e}", speed=0)
+        lleno = getattr(e, "errno", None) == 28
+        _edit(jid, state=ERROR, speed=0, error="No queda sitio en el disco. Borra algo y continúa." if lleno else f"Se ha parado: {e}")
     finally:
         _arrancar_cola()
 
@@ -307,6 +344,21 @@ def _descargar(jid: str) -> None:
             return
 
         with resp:
+            try:
+                largo = int(resp.headers["Content-Length"])
+            except (KeyError, ValueError):
+                largo = None
+            desde, total = nombres.continuar(resp.status_code, resp.headers.get("Content-Range"), largo, have)
+            if (resp.ok or resp.status_code == 416) and 0 < total < have:
+                # En disco hay MÁS de lo que ocupa: sobra lo del final, o es otro fichero
+                bien = _final_igual(url, destino, total)
+                with open(destino, "r+b") as f:
+                    f.truncate(total if bien else 0)
+                _edit(jid, total=total)
+                if bien:
+                    _finish(jid)
+                    return
+                continue
             # 416 = el rango pedido no existe: el fichero ya estaba completo
             if resp.status_code == 416:
                 _finish(jid)
@@ -324,21 +376,18 @@ def _descargar(jid: str) -> None:
                 _edit(jid, state=ERROR, error=_http_reason(resp.status_code), speed=0)
                 return
 
-            # 206 = nos da el trozo pedido. 200 con have>0 = ignoró el Range y
-            # manda el fichero entero: hay que empezar de cero.
-            partial = resp.status_code == 206 and have > 0
-            try:
-                length = int(resp.headers.get("Content-Length") or 0)
-            except ValueError:
-                length = 0
-            total = (have + length) if partial else length
+            # 206 = nos da el trozo pedido. 200 = ignoró el Range y manda el
+            # fichero entero: hay que empezar de cero.
+            if desde > have:
+                _edit(jid, state=ERROR, speed=0, error="Se ha parado. Pulsa «Continuar».")
+                return
             if total > 0:
                 _edit(jid, total=total)
-            written = have if partial else 0
+            written = desde
             t0, b0 = time.monotonic(), written
-            with open(destino, "r+b" if (partial and destino.exists()) else "wb") as f:
-                if partial:
-                    f.seek(have)
+            with open(destino, "r+b" if desde > 0 else "wb") as f:
+                if desde > 0:
+                    f.seek(desde)
                     f.truncate()
                 try:
                     for chunk in resp.iter_content(256 * 1024):
@@ -352,6 +401,9 @@ def _descargar(jid: str) -> None:
                         ahora = time.monotonic()
                         if ahora - t0 >= 0.8:
                             speed = int((written - b0) / (ahora - t0))
+                            # Suavizada: si no, el «quedan 5 min» baila a cada medición
+                            antes = get(jid).get("speed") or speed
+                            speed = int(antes * 0.7 + speed * 0.3)
                             _edit(jid, force=False, bytes=written, speed=speed, state=RUNNING,
                                   total=total if total > 0 else get(jid)["total"])
                             t0, b0 = ahora, written
@@ -367,6 +419,18 @@ def _descargar(jid: str) -> None:
             _finish(jid)
             return
     _edit(jid, state=ERROR, speed=0, error="No se pudo continuar la descarga. Pulsa continuar.")
+
+
+def _final_igual(url: str, destino: Path, total: int) -> bool:
+    """¿Lo que hay en disco justo antes de `total` es el final del fichero de verdad?"""
+    n = min(total, 256 * 1024)
+    try:
+        r = sesion.get(url, headers={"User-Agent": AGENTE, "Range": f"bytes={total - n}-{total - 1}"}, timeout=(25, 60))
+        with open(destino, "rb") as f:
+            f.seek(total - n)
+            return r.status_code == 206 and len(r.content) == n and r.content == f.read(n)
+    except (requests.RequestException, OSError):
+        return False
 
 
 def _finish(jid: str) -> None:

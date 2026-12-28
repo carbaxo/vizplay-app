@@ -26,9 +26,10 @@ QtObject {
     signal reproducir(var ctx)
     signal aviso(string texto)
     signal irA(int pagina)
-    // Un magnet que hay que añadir a mano: Descargas lo recoge (MagnetInbox)
-    signal pegarMagnet(string magnet)
-    function pegarEnDescargas(m) { pegarMagnet(m); irA(pagDescargas) }
+    // Un magnet que hay que añadir a mano: Biblioteca lo recoge (MagnetInbox)
+    property string magnetPendiente: ""
+    function pegarMagnet(m) { magnetPendiente = m; irA(pagBiblioteca) }
+    readonly property int pagBiblioteca: 2
     readonly property int pagDescargas: 3
     readonly property int pagAjustes: 4
 
@@ -80,6 +81,20 @@ QtObject {
     }
     // Desde dónde seguir, en segundos (0 = desde el principio)
     function reanudar(key) { const p = progresoDe(key); return aMedias(p) ? p.position : 0 }
+
+    /** La descarga de ESTE título o capítulo, si la hay (la misma que downloads.buscar). */
+    function descargaDe(tmdbId, s, e) {
+        for (const d of (st.downloads || [])) {
+            const c = d.ctx || {}
+            if (c.tmdbId === tmdbId && !d.rota && (c.season || 0) === (s > 0 ? s : 0) && (c.episode || 0) === (e > 0 ? e : 0)) return d
+        }
+        return null
+    }
+    /** Cómo va, en una palabra. */
+    function textoDescarga(d) {
+        return !d ? "Descargar" : d.state === "done" ? "Descargada" : d.state === "paused" ? "En pausa"
+             : d.state === "error" ? "Parada" : d.state === "queued" ? "En cola" : Math.floor(d.pct * 100) + " %"
+    }
 
     function llamar(tipo, args, cb) {
         const id = backend.pedir(tipo, JSON.stringify(args || {}))

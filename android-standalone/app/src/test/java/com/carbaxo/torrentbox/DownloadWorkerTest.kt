@@ -58,7 +58,7 @@ class DownloadWorkerTest {
         Downloads.init(ctx)
         cases.keys.forEach { n ->
             runBlocking { TestListenableWorkerBuilder<DownloadWorker>(ctx).setInputData(workDataOf("id" to n)).build().doWork() }
-            assertEquals(n, Downloads.DONE, Downloads.get(n)!!.state)
+            assertEquals(n, "done ", Downloads.get(n)!!.let { it.state + " " + it.error })
             assertEquals(n, video.size.toLong(), Downloads.get(n)!!.total)
             assertArrayEquals(n, video, File(dir, n).readBytes())
         }

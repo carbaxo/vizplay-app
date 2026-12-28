@@ -14,6 +14,7 @@ AbstractButton {
     property string subtitulo: ""
     property bool visto: false
     property bool quitable: false      // «×» para sacarla de la fila (o la tecla Supr)
+    property string ayudaQuitar: "Quitar de esta fila (Supr)"
     signal quitar()
     Keys.onDeletePressed: if (quitable) quitar()
     readonly property bool resaltado: p.visualFocus || p.activeFocus || p.hovered
@@ -62,7 +63,7 @@ AbstractButton {
                 focusPolicy: Qt.NoFocus
                 hoverEnabled: true
                 ToolTip.visible: hovered
-                ToolTip.text: "Quitar de esta fila (Supr)"
+                ToolTip.text: p.ayudaQuitar
                 onClicked: p.quitar()
                 background: Rectangle { radius: width / 2; color: parent.hovered ? Tema.accent : "#cc000000" }
                 contentItem: Icono { nombre: "cerrar"; tam: Tema.px(12) }

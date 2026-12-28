@@ -684,8 +684,9 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
 
                 val plan = DownloadRules.resume(resp.code, resp.header("Content-Range"), resp.header("Content-Length")?.toLongOrNull() ?: -1L, have)
                 if ((resp.isSuccessful || resp.code == 416) && plan.tooMuch(have)) {
-                    // En disco hay MÁS de lo que ocupa: sobra lo del final, o es otro fichero
-                    resp.close()
+                    // En disco hay MÁS de lo que ocupa: sobra lo del final, o es otro fichero.
+                    // Con la longitud en negativo, hasta cerrar la respuesta da error
+                    runCatching { resp.close() }
                     val good = tailMatches(url, job.file, plan.total)
                     Downloads.openAt(applicationContext, job.file, if (good) plan.total else 0L).close()
                     Downloads.setTotal(id, plan.total)

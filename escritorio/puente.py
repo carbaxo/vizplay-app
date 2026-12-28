@@ -70,6 +70,7 @@ class Puente(QObject):
         self._timer.timeout.connect(self._publicar)
         self._cambio.connect(self._timer.start)
         self._vlc = _vlc()
+        self._temporada: dict | None = None      # descarga de una temporada en marcha
         for mod in (prefs, realdebrid, sync, watch_store, downloads, velocidad):
             mod.al_cambiar(self._cambio.emit)
         self._publicar()
@@ -94,6 +95,7 @@ class Puente(QObject):
             "continuar": watch_store.continue_watching("movie") + watch_store.continue_watching("series"),
             "vistos": watch_store.titulos()[:60],
             "downloads": downloads.lista(),
+            "temporada": self._temporada,
             "downloadsFolder": downloads.folder_label(),
             "freeSpace": S.human_size(downloads.free_space()),
             "prefs": {"langOrder": prefs.language_order(), "engine": prefs.engine(),
@@ -279,6 +281,50 @@ class Puente(QObject):
                            a.get("season"), a.get("episode"), lambda t: parcial({"estado": t}),
                            float(a.get("minutos") or 0))
 
+    def _ctx_descarga(self, a: dict, ep: int | None) -> dict:
+        s = a.get("season")
+        return {"tmdbId": int(a["tmdbId"]), "type": a["type"], "season": s, "episode": ep, "name": a["title"],
+                "poster": a.get("poster"), "subtitle": f"T{s} · E{ep}" if ep else ""}
+
+    def _descargar(self, a: dict, ep: int | None, minutos: float, estado=lambda t: None) -> str | None:
+        """Descarga el mejor enlace de una película o capítulo. Devuelve el error, o None."""
+        if downloads.buscar(int(a["tmdbId"]), a.get("season"), ep):
+            return None
+        d = fuentes.ver(a["title"], a["type"], int(a["tmdbId"]), a.get("imdb"), a.get("season"), ep, estado, minutos, medir=False)
+        if not d.get("url"):
+            return d.get("error") or "No hay ningún enlace listo. Elige uno de la lista."
+        r = d["result"]
+        downloads.add(d["url"], d.get("filename") or a["title"], r["magnet"], None, self._ctx_descarga(a, ep))
+        return None
+
+    def _p_descargar(self, a, parcial):
+        return {"error": self._descargar(a, a.get("episode"), float(a.get("minutos") or 0), lambda t: parcial({"estado": t}))}
+
+    def _p_temporada(self, a, _):
+        """Una temporada: el mejor enlace de cada capítulo, uno detrás de otro, a la cola."""
+        if self._temporada:
+            return {"error": "Ya se está preparando otra temporada."}
+        eps, fallos = a["episodes"], []
+        st = self._temporada = {"tmdbId": a["tmdbId"], "season": a["season"], "titulo": a["title"], "total": len(eps), "hechos": 0}
+        try:
+            for ep in eps:
+                if self._temporada is not st:
+                    break       # parada
+                if self._descargar(a, ep["episode"], float(ep.get("runtime") or 0)):
+                    fallos.append(ep["episode"])
+                st["hechos"] += 1
+                self._cambio.emit()
+        finally:
+            if self._temporada is st:
+                self._temporada = None
+            self._cambio.emit()
+        return {"fallos": fallos}
+
+    def _p_temporadaParar(self, a, _):
+        self._temporada = None
+        self._cambio.emit()
+        return {}
+
     def _p_velocidad(self, a, _):
         """Mide internet; con `siHaceFalta`, solo si lo último ya es viejo."""
         if a.get("siHaceFalta") and (velocidad.midiendo or velocidad.actual()):
@@ -309,6 +355,7 @@ class Puente(QObject):
 
     def _p_rdTorrents(self, a, _):
         downloads.rescan()
+        self._aux.submit(downloads.poner_caratulas)
         if not realdebrid.configured():
             return []
         return realdebrid.torrents()

@@ -13,7 +13,21 @@ Item {
             pie: (p.season ? "T" + p.season + " E" + p.episode + " · " : "") + (App.aMedias(p) ? "a medias" : "visto"),
             avance: App.aMedias(p) && p.duration > 0 ? p.position / p.duration : -1 }))
 
+    // Añadir enlaces a mano y lo que hay en Real-Debrid: es otra forma de guardar cosas
+    property bool enRd: false
+    function atras() { if (enRd) { enRd = false; return true } return false }
+    function recogerMagnet() {
+        if (App.magnetPendiente === "") return
+        enRd = true
+        rd.item.pegar(App.magnetPendiente)
+        App.magnetPendiente = ""
+    }
+    Component.onCompleted: recogerMagnet()
+    Connections { target: App; function onMagnetPendienteChanged() { b.recogerMagnet() } }
+    Loader { id: rd; anchors.fill: parent; active: b.enRd; visible: b.enRd; sourceComponent: PaginaRd { onVolver: b.enRd = false } }
+
     ColumnLayout {
+        visible: !b.enRd
         anchors.fill: parent
         anchors.margins: Tema.px(28)
         anchors.topMargin: Tema.px(18)
@@ -21,6 +35,7 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             Etiqueta { text: "Biblioteca"; estilo: "headlineSmall"; Layout.fillWidth: true }
+            Boton { text: "Añadir enlace"; icono: "mas"; tipo: "texto"; onClicked: b.enRd = true }
             Segmentado {
                 opciones: [["lista", "Mi lista"], ["historial", "Historial"]]
                 valor: b.ver
