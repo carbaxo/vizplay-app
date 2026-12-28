@@ -1,6 +1,8 @@
 package com.carbaxo.torrentbox
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -10,6 +12,8 @@ import androidx.compose.runtime.setValue
 import androidx.media3.cast.CastPlayer
 import androidx.media3.cast.SessionAvailabilityListener
 import androidx.media3.common.util.UnstableApi
+import com.google.android.gms.cast.HlsSegmentFormat
+import com.google.android.gms.cast.HlsVideoSegmentFormat
 import com.google.android.gms.cast.MediaError
 import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaLoadRequestData
@@ -20,9 +24,6 @@ import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import com.google.android.gms.common.images.WebImage
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.util.concurrent.TimeUnit
 
 /**
  * Enviar a la tele, compartido por toda la app (como HBO o Netflix): la tele se elige
@@ -75,8 +76,15 @@ object CastManager {
     private var current: CastPlan.Option? = null
     private var duration = 0.0
     private var startMs = 0L
+    private var planWarning = ""
+    /** Lo que se le ha dado a la tele, que puede ser la dirección del móvil. */
+    private var sentUrl = ""
     private var lastPosMs = 0L
     private var started = false
+    /** Se le ha dicho ya que arranque, si se ha quedado en pausa al cargar. */
+    private var nudged = false
+    /** Desde cuándo está cargando sin moverse; 0 si no lo está. */
+    private var waitingSince = 0L
     /** La tele ha aceptado este envío: a partir de aquí, un error es de este vídeo. */
     private var accepted = false
     /** Reenganches seguidos tras un corte; se perdona todo al aguantar un minuto. */
@@ -88,8 +96,21 @@ object CastManager {
     private var source: (() -> Unit)? = null
 
     private val mainH = Handler(Looper.getMainLooper())
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()
+    // ---- Detalles del último envío, para saber qué falla sin tener la tele delante ----
+    var details by mutableStateOf(""); private set
+    private var sentAt = 0L
+
+    /** Sin direcciones: los enlaces de Real-Debrid son personales. */
+    private fun note(s: String) {
+        mainH.post { details += "${(System.currentTimeMillis() - sentAt) / 1000} s · $s\n" }
+    }
+
+    private var app: Context? = null
+
+    private fun vpn(): Boolean = runCatching {
+        val cm = app!!.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+    }.getOrDefault(false)
 
     private val client: RemoteMediaClient?
         get() = runCatching { castContext?.sessionManager?.currentCastSession?.remoteMediaClient }.getOrNull()
@@ -102,6 +123,7 @@ object CastManager {
     fun init(context: Context) {
         if (castContext != null) return
         CastProxy.init(context)
+        app = context.applicationContext
         runCatching {
             val cc = CastContext.getSharedInstance(context.applicationContext)
             castContext = cc
@@ -169,10 +191,11 @@ object CastManager {
         source = { castUrl(url, ctx.copy(resumeMs = maxOf(ctx.resumeMs, lastPosMs))) }
         if (!url.startsWith("http", ignoreCase = true)) {
             // Descargado: la tele lo lee del móvil, que tiene que seguir encendido
-            val local = CastProxy.publish(url)
+            CastProxy.publish(url)
                 ?: return fail("El móvil tiene que estar en la misma wifi que la tele.")
             warning = "Este vídeo sale del móvil: no lo apagues ni salgas de la wifi."
-            options = listOf(CastPlan.Option(local, "video/mp4", CastPlan.Kind.ORIGINAL))
+            note("vídeo descargado en el móvil")
+            options = listOf(CastPlan.Option(url, "video/mp4", CastPlan.Kind.ORIGINAL, viaPhone = true))
             return load(0)
         }
         plan(url, gen)
@@ -191,10 +214,13 @@ object CastManager {
         startMs = ctx.resumeMs
         lastPosMs = ctx.resumeMs
         duration = 0.0
-        warning = ""; failed = false
+        warning = ""; planWarning = ""; failed = false
         options = emptyList(); idx = 0; current = null
         started = false; recoveries = 0
         status = "Enviando a la tele…"
+        sentAt = System.currentTimeMillis()
+        details = "VizPlay ${BuildConfig.VERSION_NAME} · ${deviceName ?: "tele"}" + (if (vpn()) " · VPN puesta" else "") +
+            (if (startMs > 0) " · desde el minuto ${startMs / 60_000}" else "") + "\n"
     }
 
     /** Para de emitir (la tele vuelve a su pantalla de inicio). */
@@ -218,46 +244,46 @@ object CastManager {
     private fun plan(url: String, g: Int) {
         status = "Preparando la versión para la tele…"
         RealDebrid.castPlan(url) { p ->
+            if (g != gen) return@castPlan
+            note(p.about)
+            val from = startMs
             // Las listas HLS se comprueban antes de mandarlas (esto ya va en un hilo
-            // aparte): una rota dejaría la tele en negro, y una sin permiso CORS la
-            // rechaza siempre, así que esa va a través del móvil.
-            val ok = p.options.mapNotNull { o ->
-                if (o.kind != CastPlan.Kind.HLS) return@mapNotNull o
-                when (checkHls(o.url)) {
-                    Hls.OK -> o
-                    Hls.NO_CORS -> CastProxy.publish(o.url)?.let { o.copy(url = it) }
-                    Hls.BAD -> null
-                }
+            // aparte): una rota dejaría la tele cargando, y una sin permiso CORS la
+            // rechaza siempre, así que esa va solo a través del móvil.
+            var hls = false
+            val ok = p.options.flatMapIndexed { i, o ->
+                if (o.kind != CastPlan.Kind.HLS) return@flatMapIndexed if (i == 0 && o.kind == CastPlan.Kind.ORIGINAL && p.options.any { it.converted })
+                    CastPlan.withBackups(o, from > 0, true) else listOf(o)
+                // Con una buena basta: cada comprobación hace trabajar a Real-Debrid
+                if (hls) return@flatMapIndexed listOf(o)
+                val r = HlsProbe.check(o.url, from / 1000.0)
+                note("${o.label}: ${r.note}" + (if (r.state == HlsProbe.State.NO_CORS) ", sin permiso para la tele" else "") + if (r.fmp4) ", MP4" else "")
+                if (r.state == HlsProbe.State.BAD) return@flatMapIndexed emptyList()
+                val good = o.copy(fmp4 = r.fmp4, fromStart = !r.seekable)
+                val l = if (r.state == HlsProbe.State.OK) CastPlan.withBackups(good, from > 0, true)
+                else CastPlan.withBackups(good.copy(viaPhone = true), from > 0, false)
+                hls = true
+                l
             }
             mainH.post {
                 if (g != gen) return@post
                 options = ok
                 duration = p.duration
-                warning = p.warning
+                planWarning = p.warning
                 load(0)
             }
         }
     }
 
-    private enum class Hls { OK, NO_CORS, BAD }
-
-    private fun checkHls(url: String): Hls = runCatching {
-        val req = Request.Builder().url(url).header("Origin", "https://www.gstatic.com").build()
-        http.newCall(req).execute().use { r ->
-            val head = r.body?.source()?.readUtf8Line().orEmpty()
-            when {
-                !r.isSuccessful || !head.contains("#EXTM3U") -> Hls.BAD
-                r.header("Access-Control-Allow-Origin").isNullOrBlank() -> Hls.NO_CORS
-                else -> Hls.OK
-            }
-        }
-    }.getOrDefault(Hls.BAD)
-
     private fun load(i: Int) {
         val o = options.getOrNull(i) ?: return fail("No hay ninguna versión que la tele pueda reproducir. Prueba otro enlace.")
-        idx = i; current = o; started = false; accepted = false; failed = false
+        idx = i; current = o; started = false; accepted = false; failed = false; nudged = false
+        waitingSince = System.currentTimeMillis()
         val c = client
         if (c == null) { status = "Elige una tele con el botón de arriba."; return }
+        val url = if (o.viaPhone) CastProxy.publish(o.url) else o.url
+        if (url == null) { note("${o.label}: el móvil no está en la wifi"); return advance() }
+        sentUrl = url
         val g = ++gen
         status = if (i == 0) "Enviando a la tele…" else "Probando otra versión (${o.label})…"
 
@@ -270,23 +296,38 @@ object CastManager {
             )
             poster?.let { addImage(WebImage(Uri.parse(it))) }
         }
-        val info = MediaInfo.Builder(o.url)
+        val info = MediaInfo.Builder(url)
             .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
             .setContentType(o.mime)
             .setMetadata(meta)
-            .apply { if (duration > 0) setStreamDuration((duration * 1000).toLong()) }
+            .apply {
+                if (duration > 0) setStreamDuration((duration * 1000).toLong())
+                if (o.fmp4) {
+                    setHlsSegmentFormat(HlsSegmentFormat.FMP4)
+                    setHlsVideoSegmentFormat(HlsVideoSegmentFormat.FMP4)
+                }
+            }
             .build()
         // Una conversión al vuelo no se puede empezar por la mitad: pedírselo la deja
         // cargando para siempre.
         val from = if (o.seekable) startMs else 0L
+        warning = when {
+            startMs > 60_000 && from == 0L -> "Esta versión solo se puede ver desde el principio."
+            o.viaPhone -> "El vídeo pasa por el móvil: no lo apagues ni salgas de la wifi."
+            else -> planWarning
+        }
+        note("envío: ${o.label}")
         val req = MediaLoadRequestData.Builder().setMediaInfo(info).setAutoplay(true).setCurrentTime(from).build()
         c.load(req).setResultCallback { r ->
             // 2103 = lo ha sustituido otro envío: no es un fallo
             if (g != gen) return@setResultCallback
             if (r.status.isSuccess) accepted = true
-            else if (r.status.statusCode != 2103 && !started) advance()
+            else if (r.status.statusCode != 2103 && !started) {
+                note("la tele lo rechaza (${r.status.statusCode}${r.mediaError?.detailedErrorCode?.let { ", $it" } ?: ""})")
+                advance()
+            }
         }
-        armWatchdog(g, if (o.converted) 30_000L else 20_000L)
+        armWatchdog(g)
     }
 
     // ------------------------------------------------------------------
@@ -294,7 +335,8 @@ object CastManager {
     // ------------------------------------------------------------------
 
     private val progress = RemoteMediaClient.ProgressListener { pos, _ ->
-        if (started && pos > 0) {
+        // Puesta desde el principio, no se pierde por dónde ibas hasta volver a pasarlo
+        if (started && pos > 0 && (current?.seekable == true || pos > startMs)) {
             lastPosMs = pos
             if (System.currentTimeMillis() - savedAt > 10_000) savePosition()
             if (recoveries > 0 && System.currentTimeMillis() - playingSince > 60_000) recoveries = 0
@@ -304,17 +346,25 @@ object CastManager {
     private val callback = object : RemoteMediaClient.Callback() {
         override fun onStatusUpdated() {
             val s = client?.mediaStatus ?: return
-            val o = current ?: return
+            if (current == null) return
             // De un vídeo anterior: no cuenta
             val id = s.mediaInfo?.contentId
-            if (id != null && id != o.url) return
+            if (id != null && id != sentUrl) return
             when (s.playerState) {
-                MediaStatus.PLAYER_STATE_PLAYING, MediaStatus.PLAYER_STATE_PAUSED -> if (!started) {
-                    started = true; failed = false
-                    playingSince = System.currentTimeMillis()
-                    cancelWatchdog()
+                MediaStatus.PLAYER_STATE_PLAYING -> {
+                    waitingSince = 0L
+                    if (!started) {
+                        started = true; failed = false
+                        playingSince = System.currentTimeMillis()
+                        note("en marcha")
+                    }
                     status = ""
                 }
+                // En pausa nada más cargar no es que esté puesto: se le dice que arranque
+                MediaStatus.PLAYER_STATE_PAUSED -> if (started) { waitingSince = 0L; status = "" }
+                else if (accepted && !nudged) { nudged = true; runCatching { client?.play() } }
+                MediaStatus.PLAYER_STATE_BUFFERING, MediaStatus.PLAYER_STATE_LOADING ->
+                    if (waitingSince == 0L) waitingSince = System.currentTimeMillis()
                 MediaStatus.PLAYER_STATE_IDLE -> when (s.idleReason) {
                     MediaStatus.IDLE_REASON_ERROR -> if (started || accepted) broken()
                     MediaStatus.IDLE_REASON_FINISHED -> if (started) finished()
@@ -322,12 +372,16 @@ object CastManager {
             }
         }
 
-        override fun onMediaError(e: MediaError) { if (!started && accepted) broken() }
+        override fun onMediaError(e: MediaError) {
+            note("error de la tele: ${e.detailedErrorCode ?: e.type} ${e.reason.orEmpty()}")
+            if (!started && accepted) broken()
+        }
     }
 
     /** La tele ha rechazado el vídeo, o se ha cortado a mitad. */
     private fun broken() {
-        if (!started) return advance()
+        // Un parpadeo y parado no es haber arrancado
+        if (!started || System.currentTimeMillis() - playingSince < 15_000) return advance()
         // Iba bien y se ha cortado: se pone otra vez por donde iba, con la misma
         // versión; si insiste en cortarse, con la siguiente.
         startMs = lastPosMs
@@ -344,16 +398,34 @@ object CastManager {
         if (idx + 1 < options.size) load(idx + 1)
         else {
             gen++
-            fail("La tele no puede con este enlace. Prueba con otro de la lista.")
+            started = false
+            note("ninguna versión ha arrancado")
+            // Que no se quede la tele con la carátula, cargando sin fin
+            runCatching { client?.stop() }
+            fail(
+                "La tele no puede con este enlace. Prueba con «Cambiar enlace»" +
+                    if (vpn()) " o quita la VPN del móvil y dale a Reintentar." else "."
+            )
         }
     }
 
-    /** La tele no siempre avisa: si no arranca en un rato, se prueba otra versión. */
+    /**
+     * La tele no siempre avisa: se queda cargando y ya está, al empezar o a mitad. Se mira
+     * cada segundo y, si lleva un rato parada, se hace lo mismo que si hubiera fallado.
+     */
     private var watchdog: Runnable? = null
 
-    private fun armWatchdog(g: Int, ms: Long) {
+    private fun armWatchdog(g: Int) {
         cancelWatchdog()
-        watchdog = Runnable { if (g == gen && !started) advance() }.also { mainH.postDelayed(it, ms) }
+        val o = current ?: return
+        val limit = if (o.converted) 20_000L else 15_000L
+        watchdog = object : Runnable {
+            override fun run() {
+                if (g != gen) return
+                val stuck = waitingSince > 0 && System.currentTimeMillis() - waitingSince > (if (started) 30_000L else limit)
+                if (stuck) { note("la tele se ha quedado cargando"); broken() } else mainH.postDelayed(this, 1000)
+            }
+        }.also { mainH.postDelayed(it, 1000) }
     }
 
     private fun cancelWatchdog() {

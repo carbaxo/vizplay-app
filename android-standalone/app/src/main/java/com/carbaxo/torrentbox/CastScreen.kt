@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -80,6 +81,12 @@ fun CastScreen(onClose: () -> Unit) {
             }
         }
         if (CastManager.failed) Button(onClick = { CastManager.retry() }, shape = NfShape) { Text("Reintentar") }
+        // Lo que ha ido pasando, para poder decir qué falla en cada tele
+        var more by remember { mutableStateOf(false) }
+        if (CastManager.status.isNotBlank() && CastManager.details.isNotBlank()) {
+            TextButton(onClick = { more = !more }) { Text(if (more) "Ocultar detalles" else "Ver detalles", color = Muted) }
+            if (more) SelectionContainer { Text(CastManager.details, color = Muted, style = MaterialTheme.typography.labelSmall) }
+        }
         if (CastManager.warning.isNotBlank()) Text(CastManager.warning, color = WarnAmber, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
 
         Column(Modifier.widthIn(max = 560.dp)) {

@@ -24,17 +24,25 @@ object CastPlan {
 
     enum class Kind { ORIGINAL, HLS, MP4, WEBM }
 
-    data class Option(val url: String, val mime: String, val kind: Kind) {
+    data class Option(
+        val url: String, val mime: String, val kind: Kind,
+        /** Hay que ponerla desde el principio aunque se fuera por la mitad. */
+        val fromStart: Boolean = false,
+        /** La tele la coge a través del móvil ([CastProxy]), no directamente de [url]. */
+        val viaPhone: Boolean = false,
+        /** HLS con trozos MP4 en vez de TS. */
+        val fmp4: Boolean = false
+    ) {
         /** Va convertida a AAC: suena seguro. */
         val converted: Boolean get() = kind != Kind.ORIGINAL
         /** Se puede empezar por la mitad. Las conversiones en MP4/WebM son al vuelo. */
-        val seekable: Boolean get() = kind == Kind.ORIGINAL || kind == Kind.HLS
+        val seekable: Boolean get() = !fromStart && (kind == Kind.ORIGINAL || kind == Kind.HLS)
         val label: String get() = when (kind) {
             Kind.ORIGINAL -> "archivo original"
             Kind.HLS -> "versión para la tele"
             Kind.MP4 -> "versión MP4"
             Kind.WEBM -> "versión WebM"
-        }
+        } + (if (viaPhone) " a través del móvil" else "") + if (fromStart) " desde el principio" else ""
     }
 
     data class Plan(
@@ -42,8 +50,21 @@ object CastPlan {
         /** Duración real en segundos; 0 si no se sabe. */
         val duration: Double,
         /** Algo que conviene avisar (puede quedarse sin sonido), o vacío. */
-        val warning: String
+        val warning: String,
+        /** Qué lleva el vídeo por dentro, para los detalles del envío. */
+        val about: String = ""
     )
+
+    /**
+     * Una versión, con sus repuestos detrás: la misma a través del móvil, por si la tele
+     * no llega a Real-Debrid, y la misma desde el principio, por si no puede empezar por
+     * la mitad ([resume]).
+     */
+    fun withBackups(o: Option, resume: Boolean, phone: Boolean): List<Option> = buildList {
+        add(o)
+        if (phone && !o.viaPhone) add(o.copy(viaPhone = true))
+        if (resume && o.kind == Kind.HLS && !o.fromStart) add(o.copy(fromStart = true))
+    }
 
     const val HLS = "application/x-mpegURL"
 
@@ -130,8 +151,10 @@ object CastPlan {
             out.add(original)
             if (real != original.mime) out.add(original.copy(mime = real))
         }
+        val about = if (infos == null) "Real-Debrid no dice qué lleva dentro" else
+            (video.map { it.codec } + audio.map { "${it.lang} ${it.codec}".trim() }).joinToString(", ")
         val warning = if (native || out.any { it.converted }) "" else
             "Real-Debrid no ofrece una versión para la tele de este enlace. Si no se oye, prueba otro."
-        return Plan(out.distinct(), infos?.optDouble("duration", 0.0)?.takeIf { !it.isNaN() } ?: 0.0, warning)
+        return Plan(out.distinct(), infos?.optDouble("duration", 0.0)?.takeIf { !it.isNaN() } ?: 0.0, warning, about)
     }
 }
