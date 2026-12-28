@@ -91,7 +91,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 6
         run: |
-          CAPTURAS=1 ./gradlew testDebugUnitTest --tests '*Capturas*' --no-daemon -PTMDB_KEY="${{ secrets.TMDB_KEY }}" || true
+          CAPTURAS=1 timeout 280 ./gradlew testDebugUnitTest --tests '*Capturas*' --no-daemon -PTMDB_KEY="${{ secrets.TMDB_KEY }}" || true
           python3 - <<'PY'
           import re, glob
           for f in glob.glob('app/build/test-results/testDebugUnitTest/*Capturas*.xml'):

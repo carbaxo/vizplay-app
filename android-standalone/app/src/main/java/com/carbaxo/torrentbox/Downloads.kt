@@ -555,7 +555,11 @@ object Downloads {
         edit(id, force = false) {
             // Suavizada: si no, el «quedan 5 min» baila a cada medición
             val v = if (it.speed > 0 && speed > 0) (it.speed * 7 + speed * 3) / 10 else speed
-            it.copy(bytes = bytes, total = if (total > 0) total else it.total, speed = v, state = RUNNING)
+            // Un último aviso tras pausar no la pone otra vez en marcha: atascaría la cola
+            it.copy(
+                bytes = bytes, total = if (total > 0) total else it.total,
+                speed = if (it.paused) 0L else v, state = if (it.paused) PAUSED else RUNNING
+            )
         }
 
     internal fun finish(id: String) = edit(id) { j ->

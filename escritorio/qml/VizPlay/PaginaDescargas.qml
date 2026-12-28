@@ -74,6 +74,7 @@ Item {
                     secundario: true; estilo: "bodySmall"
                 }
             }
+            Item { Layout.fillWidth: true }
             Boton {
                 visible: pag.vistas.length > 0
                 text: "Borrar vistas (" + pag.vistas.length + ")"; icono: "borrar"; tipo: "texto"

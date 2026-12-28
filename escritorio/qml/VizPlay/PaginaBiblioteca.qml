@@ -6,6 +6,7 @@ import QtQuick.Layouts
 // empezado, para volver a encontrarlo.
 Item {
     id: b
+    objectName: "biblioteca"
     property string ver: App.conSesion ? "lista" : "historial"
     readonly property var titulos: ver === "lista" ? (App.st.favorites || [])
         : (App.st.vistos || []).filter(p => p.name).map(p => ({

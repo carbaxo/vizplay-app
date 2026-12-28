@@ -48,6 +48,7 @@ def main() -> int:
         ("01-inicio", lambda: None),
         ("02-buscar", lambda: ventana.setProperty("pagina", 1)),
         ("03-biblioteca", lambda: ventana.setProperty("pagina", 2)),
+        ("03a-real-debrid", lambda: _poner(ventana, "biblioteca", "enRd", True)),
         ("03b-descargas", lambda: ventana.setProperty("pagina", 3)),
         ("03c-descargas-serie", lambda: _abrir_serie(ventana)),
         ("04-ajustes", lambda: ventana.setProperty("pagina", 4)),
@@ -102,14 +103,19 @@ def main() -> int:
     return app.exec()
 
 
+def _poner(ventana, nombre: str, propiedad: str, valor) -> None:
+    from PySide6.QtCore import QObject
+    pag = ventana.findChild(QObject, nombre)
+    if pag:
+        pag.setProperty(propiedad, valor)
+
+
 def _abrir_serie(ventana) -> None:
     """La primera serie que haya descargada, si hay alguna."""
-    from PySide6.QtCore import QObject
     from .nucleo import downloads
     d = next((d for d in downloads.lista() if d["clase"] == "serie"), None)
-    pag = ventana.findChild(QObject, "descargas")
-    if d and pag:
-        pag.setProperty("abierta", d["grupo"])
+    if d:
+        _poner(ventana, "descargas", "abierta", d["grupo"])
 
 
 def _modo_demo() -> None:

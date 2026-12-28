@@ -96,7 +96,10 @@ abstract class Capturas {
     }
 
     /** Al arrancar nada puede estar bajando: se le hace avanzar aquí. */
-    protected fun bajando() = Downloads.progress("d157336-1", 2_646_000_000, 6_300_000_000, 8_400_000)
+    protected fun bajando() {
+        Downloads.mark("d157336-1", Downloads.RUNNING)
+        Downloads.progress("d157336-1", 2_646_000_000, 6_300_000_000, 8_400_000)
+    }
 
     /** Deja pasar tiempo de verdad (red) y de animaciones a la vez. */
     protected fun espera(ms: Int) = repeat(ms / 16) { i ->
