@@ -7,6 +7,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
+import androidx.activity.compose.setContent
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -31,7 +32,7 @@ import java.time.Duration
  * (forkEvery): el reloj de Compose no sobrevive de una prueba a la siguiente.
  */
 abstract class Capturas {
-    private lateinit var a: MainActivity
+    protected lateinit var a: MainActivity
 
     protected fun abrir(tele: Boolean) {
         assumeTrue(System.getenv("CAPTURAS") == "1")
@@ -89,8 +90,7 @@ abstract class Capturas {
     }
     private val lienzo by lazy { Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888) }
 
-    protected fun foto(nombre: String) {
-        val v = a.window.decorView
+    protected fun foto(nombre: String, v: android.view.View = a.window.decorView) {
         val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
         v.draw(Canvas(b))
         val f = File("build/capturas/$nombre.jpg").apply { parentFile!!.mkdirs() }
@@ -212,5 +212,23 @@ class CapturasTeleSerieTest : Capturas() {
         tecla(KeyEvent.KEYCODE_DPAD_RIGHT)
         tecla(KeyEvent.KEYCODE_DPAD_DOWN)
         foto("tele-9b-episodios")
+    }
+}
+
+/** La lista para cambiar de enlace con algo puesto, que es una ventana aparte. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+class CapturasTeleEnlacesTest : Capturas() {
+    @Test
+    fun recorrido() {
+        abrir(true)
+        Speed.test()
+        espera(3000)
+        a.setContent { VizTheme { ChangeLink(PlayCtx(157336, "movie", name = "Interstellar"), 169, {}) { _, _ -> } } }
+        espera(1000)
+        val v = org.robolectric.shadows.ShadowDialog.getLatestDialog().window!!.decorView
+        repeat(8) { v.draw(Canvas(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888))); espera(1000) }
+        foto("tele-10-enlaces", v)
     }
 }
