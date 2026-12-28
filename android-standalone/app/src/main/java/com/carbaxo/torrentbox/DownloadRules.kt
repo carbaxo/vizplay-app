@@ -74,17 +74,16 @@ object DownloadRules {
     /** La línea de debajo de la barra. [waitingWifi]: solo se baja con wifi y no la hay. */
     fun status(j: Downloads.Job, waitingWifi: Boolean = false): String {
         val pct = "${(j.pct * 100).toInt()} %"
-        val size = if (j.known) "${Search.humanSize(j.bytes.coerceAtLeast(1))} de ${Search.humanSize(j.total)}" else Search.humanSize(j.bytes)
         return when {
             j.broken -> "Incompleta: solo hay ${Search.humanSize(j.total)}"
             j.done -> Search.humanSize(j.total)
             j.failed -> j.error.takeIf { it.isNotBlank() && "byteCount" !in it } ?: "Se ha parado. Pulsa para continuar."
-            j.paused -> if (j.known) "En pausa  ·  $pct  ·  $size" else "En pausa"
+            j.paused -> if (j.known) "En pausa  ·  $pct  ·  ${Search.humanSize(j.total)}" else "En pausa"
             j.state == Downloads.QUEUED -> if (waitingWifi) "Esperando a que haya wifi" else "En cola"
             j.error.isNotBlank() -> j.error
-            j.known -> listOf(pct, left(j.bytes, j.total, j.speed).let { if (it.isBlank()) "" else "quedan $it" }, size)
+            j.known -> listOf(pct, left(j.bytes, j.total, j.speed).let { if (it.isBlank()) "" else "quedan $it" }, Search.humanSize(j.total))
                 .filter { it.isNotBlank() }.joinToString("  ·  ")
-            j.bytes > 0 -> "Descargando  ·  $size"
+            j.bytes > 0 -> "Descargando  ·  ${Search.humanSize(j.bytes)}"
             else -> "Empezando"
         }
     }

@@ -2,8 +2,8 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
-// Inicio (Home.kt). El selector Películas / Series manda en los catálogos, «Mi
-// lista» y «Recomendado para ti»; «Continuar viendo» lleva siempre las dos cosas.
+// Inicio (Home.kt). El selector Películas / Series manda en todo: «Continuar
+// viendo», «Mi lista», «Recomendado para ti» y los catálogos.
 Item {
     id: pag
     property string tipo: "movie"
@@ -22,9 +22,7 @@ Item {
         : [[10759, "Acción y aventura"], [35, "Comedia"], [18, "Drama"], [16, "Animación"], [80, "Crimen"],
            [9648, "Misterio"], [10765, "Ciencia ficción y fantasía"], [99, "Documental"], [10751, "Familia"]]
 
-    // Películas y series JUNTAS: lo que se estaba viendo, sea lo que sea, es lo
-    // primero que se busca al abrir la app
-    readonly property var continuar: (App.st.continuar || []).filter(p => p.name)
+    readonly property var continuar: (App.st.continuar || []).filter(p => p.name && p.type === tipo)
     // La portada: lo más destacado de los catálogos que tenga fondo
     readonly property var portada: {
         for (const f of filas) for (const t of f.items) if (t.backdrop) return t

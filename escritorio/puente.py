@@ -91,7 +91,7 @@ class Puente(QObject):
                      "kids": sync.kids()},
             "favorites": sync.favorites,
             "progress": watch_store.lista,
-            "continuar": watch_store.continue_watching(),
+            "continuar": watch_store.continue_watching("movie") + watch_store.continue_watching("series"),
             "vistos": watch_store.titulos()[:60],
             "downloads": downloads.lista(),
             "downloadsFolder": downloads.folder_label(),

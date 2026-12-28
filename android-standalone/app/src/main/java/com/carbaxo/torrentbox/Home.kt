@@ -115,7 +115,7 @@ fun DiscoverScreen(
         return
     }
 
-    val cont = WatchStore.continueWatching()
+    val cont = WatchStore.continueWatching().filter { it.prog.type == type }
     val favs = Sync.favorites.filter { it.type == type }
         .map { Tmdb.Title(it.tmdbId, it.title, it.title, it.year, it.poster, it.rating, it.type) }
     var menu by remember { mutableStateOf<Pair<Tmdb.Title, History.Item?>?>(null) }
@@ -202,31 +202,7 @@ fun DiscoverScreen(
                     }
                 }
             }
-            // Lo primero, lo que estabas viendo: películas y series juntas, porque
-            // al encender lo que se quiere es seguir, no acordarse de qué era.
-            if (cont.isNotEmpty()) item(key = CONT) {
-                Column(Modifier.padding(top = 10.dp)) {
-                    SectionTitle(CONT, Modifier.padding(horizontal = margin))
-                    LazyRow(
-                        Modifier.focusGroup().focusRestorer(),
-                        state = st.fila(CONT),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(horizontal = margin, vertical = 10.dp)
-                    ) {
-                        items(cont.size, key = { cont[it].prog.titleId }) { i ->
-                            val it = cont[i]
-                            val p = it.prog
-                            val t = Tmdb.Title(p.tmdbId, p.name, p.name, "", p.poster, 0.0, p.type)
-                            val k = "$CONT|${p.titleId}"
-                            ContinueCard(
-                                it, focus = focusFor(k),
-                                onFocus = { hero = t; st.hero = t; st.focusKey = k },
-                                onLong = { menu = t to it }
-                            ) { st.focusKey = k; onOpen(OpenReq(t, it.season, it.episode, autoplay = true)) }
-                        }
-                    }
-                }
-            }
+            // Películas o Series: manda en TODO lo de debajo, también en lo empezado
             item(key = "filtro") {
                 Column(Modifier.padding(horizontal = margin).padding(top = 10.dp)) {
                     ChipRow(listOf("movie" to "Películas", "series" to "Series"), type) {
@@ -248,6 +224,30 @@ fun DiscoverScreen(
                             },
                             modifier = Modifier.tvFocusRing()
                         ) { Text("Reintentar") }
+                    }
+                }
+            }
+            // Lo primero, lo que estabas viendo del tipo elegido arriba
+            if (cont.isNotEmpty()) item(key = CONT) {
+                Column(Modifier.padding(top = 10.dp)) {
+                    SectionTitle(CONT, Modifier.padding(horizontal = margin))
+                    LazyRow(
+                        Modifier.focusGroup().focusRestorer(),
+                        state = st.fila("$type|$CONT"),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(horizontal = margin, vertical = 10.dp)
+                    ) {
+                        items(cont.size, key = { cont[it].prog.titleId }) { i ->
+                            val it = cont[i]
+                            val p = it.prog
+                            val t = Tmdb.Title(p.tmdbId, p.name, p.name, "", p.poster, 0.0, p.type)
+                            val k = "$CONT|${p.titleId}"
+                            ContinueCard(
+                                it, focus = focusFor(k),
+                                onFocus = { hero = t; st.hero = t; st.focusKey = k },
+                                onLong = { menu = t to it }
+                            ) { st.focusKey = k; onOpen(OpenReq(t, it.season, it.episode, autoplay = true)) }
+                        }
                     }
                 }
             }

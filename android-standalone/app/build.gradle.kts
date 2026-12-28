@@ -156,6 +156,7 @@ dependencies {
 
     // Pruebas de las reglas (visto, packs, qué se manda a la tele): sin Android
     testImplementation("junit:junit:4.13.2")
+    testImplementation("androidx.work:work-testing:2.9.1")
     testImplementation("org.json:json:20240303")
     // Capturas de las pantallas sin emulador (CapturasTest)
     testImplementation("org.robolectric:robolectric:4.13")

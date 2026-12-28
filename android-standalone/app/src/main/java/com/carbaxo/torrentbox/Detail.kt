@@ -420,11 +420,18 @@ fun DetailScreen(
 
     @Composable
     fun SeasonButton(m: PaddingValues) {
-        if (episodes.none { !it.upcoming } || !RealDebrid.configured) return
+        if (episodes.none { !it.upcoming }) return
         val st = SeasonDownload.state
         val mine = st?.takeIf { it.tmdbId == title.tmdbId && it.season == season }
         TextButton(
-            onClick = { if (mine != null) SeasonDownload.stop() else if (missing.isEmpty()) onOpenDownloads() else askSeason = true },
+            onClick = {
+                when {
+                    mine != null -> SeasonDownload.stop()
+                    missing.isEmpty() -> onOpenDownloads()
+                    !RealDebrid.configured -> prep = Prep("", error = "Conecta Real-Debrid en Ajustes para poder descargar.")
+                    else -> askSeason = true
+                }
+            },
             enabled = st == null || mine != null, shape = NfShape, modifier = Modifier.padding(m).tvFocusRing(NfShape)
         ) {
             if (mine != null) CircularProgressIndicator(

@@ -135,7 +135,7 @@ abstract class Capturas {
         espera(12000); bajando(); foto("$n-1-inicio")
         // Las pestañas: abajo en el móvil, a la izquierda en lo ancho
         for (i in 1..4) {
-            if (abajo) toca((i + 0.5) / 5, 0.965) else toca(0.03, listOf(0.0, 0.23, 0.33, 0.43, 0.53)[i])
+            if (abajo) toca((i + 0.5) / 5, 0.965) else toca(0.03, listOf(0.0, 0.40, 0.49, 0.57, 0.65)[i])
             espera(if (i == 3) 5000 else 1200); foto("$n-${i + 1}-pestana")
         }
     }
@@ -221,8 +221,13 @@ class CapturasTeleSerieTest : Capturas() {
     fun recorrido() {
         abrir(true)
         // El «Siguiente» de la serie sale segundo, cuando TMDB ha dado los capítulos
-        espera(20000)
+        espera(12000)
+        // «Continuar viendo» lleva solo lo del tipo elegido: se pasa a Series
+        tecla(KeyEvent.KEYCODE_DPAD_UP)
         tecla(KeyEvent.KEYCODE_DPAD_RIGHT)
+        tecla(KeyEvent.KEYCODE_DPAD_CENTER)
+        espera(6000)
+        tecla(KeyEvent.KEYCODE_DPAD_DOWN)
         foto("tele-9-antes")
         tecla(KeyEvent.KEYCODE_DPAD_CENTER)
         espera(12000)
@@ -267,11 +272,31 @@ class CapturasTeleDescargasTest : Capturas() {
         tecla(KeyEvent.KEYCODE_DPAD_RIGHT)
         tecla(KeyEvent.KEYCODE_DPAD_DOWN)
         foto("tele-11-descargas")
-        tecla(KeyEvent.KEYCODE_DPAD_DOWN, 3)
-        espera(1500)
-        foto("tele-12-descargas-abajo")
         tecla(KeyEvent.KEYCODE_DPAD_CENTER)
         espera(1500)
-        foto("tele-13-descargas-abierta")
+        foto("tele-12-descargas-serie")
+        tecla(KeyEvent.KEYCODE_BACK)
+        espera(1500)
+        foto("tele-13-descargas-vuelta")
+    }
+}
+
+/** Una serie en el móvil: descargar un capítulo o la temporada, y sus descargas. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-port-xhdpi")
+class CapturasMovilSerieTest : Capturas() {
+    @Test
+    fun recorrido() {
+        abrir(false)
+        val t = Tmdb.Title(1396, "Breaking Bad", "Breaking Bad", "2008", null, 8.9, "series")
+        a.setContent { VizTheme { DetailScreen(OpenReq(t), {}, { _, _ -> }, {}) } }
+        espera(12000)
+        foto("movil-7-serie")
+        a.setContent { VizTheme { DownloadsScreen({ _, _ -> }, {}, {}) } }
+        espera(5000)
+        toca(0.18, 0.55)
+        espera(1500)
+        foto("movil-8-serie-descargada")
     }
 }

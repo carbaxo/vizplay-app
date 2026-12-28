@@ -287,7 +287,7 @@ class DownloadRulesTest {
 
     @Test fun `lo que se dice mientras baja`() {
         val mb = 1L shl 20
-        assertEquals("25 %  ·  quedan 1 min  ·  20 MB de 80 MB", DownloadRules.status(j("a", state = Downloads.RUNNING, bytes = 20 * mb, total = 80 * mb, speed = mb)))
+        assertEquals("25 %  ·  quedan 1 min  ·  80 MB", DownloadRules.status(j("a", state = Downloads.RUNNING, bytes = 20 * mb, total = 80 * mb, speed = mb)))
         assertEquals("Esperando a que haya wifi", DownloadRules.status(j("a", state = Downloads.QUEUED), waitingWifi = true))
     }
 

@@ -115,15 +115,17 @@
         <!-- DESCUBRIR (catálogos) -->
         <section class="view" id="view-discover">
           <div id="hero" class="hero hidden"></div>
+          <div class="catalog-controls">
+            <div class="seg" id="catalog-type">
+              <button data-ctype="movie" class="active">Películas</button>
+              <button data-ctype="series">Series</button>
+            </div>
+          </div>
           <div id="continue-row"></div>
           <div id="my-list"></div>
           <div id="recs-row"></div>
           <div id="catalog-panel">
             <div class="catalog-controls">
-              <div class="seg" id="catalog-type">
-                <button data-ctype="movie" class="active">Películas</button>
-                <button data-ctype="series">Series</button>
-              </div>
               <button id="catalog-reload" class="btn-ghost">↻ Recargar</button>
             </div>
             <p id="catalog-status" class="status"></p>
