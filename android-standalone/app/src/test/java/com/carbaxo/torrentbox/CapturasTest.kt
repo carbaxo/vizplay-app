@@ -101,12 +101,22 @@ abstract class Capturas {
 class CapturasMovilTest : Capturas() {
     @Test
     fun recorrido() {
-        abrir(false); tactil("movil", true) }
-        
-        @Test @Config(qualifiers = "w411dp-h891dp-port-xhdpi")
-        fun movilFicha() {
-        abrir(false); espera(9000)
-        toca(0.5, 0.2); espera(9000); foto("movil-6-pelicula")
+        abrir(false)
+        tactil("movil", true)
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-port-xhdpi")
+class CapturasMovilFichaTest : Capturas() {
+    @Test
+    fun recorrido() {
+        abrir(false)
+        espera(9000)
+        toca(0.5, 0.2)
+        espera(9000)
+        foto("movil-6-pelicula")
     }
 }
 
@@ -116,18 +126,40 @@ class CapturasMovilTest : Capturas() {
 class CapturasTabletaTest : Capturas() {
     @Test
     fun recorrido() {
-        abrir(false); tactil("tableta", false) }
-        
-        @Test @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
-        fun tele() {
-        abrir(true); espera(9000); foto("tele-1-inicio")
-        tecla(KeyEvent.KEYCODE_DPAD_RIGHT); foto("tele-2-derecha")
-        tecla(KeyEvent.KEYCODE_DPAD_DOWN, 2); espera(1500); foto("tele-3-abajo")
-        tecla(KeyEvent.KEYCODE_DPAD_CENTER); espera(9000); foto("tele-4-ficha")
-        tecla(KeyEvent.KEYCODE_DPAD_DOWN); foto("tele-5-ficha-abajo")
-        tecla(KeyEvent.KEYCODE_BACK); espera(1500); foto("tele-6-vuelta")
-        tecla(KeyEvent.KEYCODE_DPAD_LEFT, 3); espera(800); foto("tele-7-menu")
-        tecla(KeyEvent.KEYCODE_DPAD_DOWN); tecla(KeyEvent.KEYCODE_DPAD_CENTER); espera(1500); foto("tele-8-buscar")
+        abrir(false)
+        tactil("tableta", false)
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+class CapturasTeleTest : Capturas() {
+    @Test
+    fun recorrido() {
+        abrir(true)
+        espera(9000)
+        foto("tele-1-inicio")
+        tecla(KeyEvent.KEYCODE_DPAD_RIGHT)
+        foto("tele-2-derecha")
+        tecla(KeyEvent.KEYCODE_DPAD_DOWN, 2)
+        espera(1500)
+        foto("tele-3-abajo")
+        tecla(KeyEvent.KEYCODE_DPAD_CENTER)
+        espera(9000)
+        foto("tele-4-ficha")
+        tecla(KeyEvent.KEYCODE_DPAD_DOWN)
+        foto("tele-5-ficha-abajo")
+        tecla(KeyEvent.KEYCODE_BACK)
+        espera(1500)
+        foto("tele-6-vuelta")
+        tecla(KeyEvent.KEYCODE_DPAD_LEFT, 3)
+        espera(800)
+        foto("tele-7-menu")
+        tecla(KeyEvent.KEYCODE_DPAD_DOWN)
+        tecla(KeyEvent.KEYCODE_DPAD_CENTER)
+        espera(1500)
+        foto("tele-8-buscar")
     }
 }
 
@@ -137,8 +169,13 @@ class CapturasTabletaTest : Capturas() {
 class CapturasTeleSerieTest : Capturas() {
     @Test
     fun recorrido() {
-        abrir(true); espera(9000)
-        tecla(KeyEvent.KEYCODE_DPAD_RIGHT); tecla(KeyEvent.KEYCODE_DPAD_CENTER); espera(9000); foto("tele-9-serie")
-        tecla(KeyEvent.KEYCODE_DPAD_DOWN, 3); foto("tele-9b-episodios")
+        abrir(true)
+        espera(9000)
+        tecla(KeyEvent.KEYCODE_DPAD_RIGHT)
+        tecla(KeyEvent.KEYCODE_DPAD_CENTER)
+        espera(9000)
+        foto("tele-9-serie")
+        tecla(KeyEvent.KEYCODE_DPAD_DOWN, 3)
+        foto("tele-9b-episodios")
     }
 }
