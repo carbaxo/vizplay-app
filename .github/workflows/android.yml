@@ -65,7 +65,7 @@ jobs:
           api-level: 30
           arch: x86_64
           working-directory: android-standalone
-          script: sh ./gradlew connectedDebugAndroidTest --no-daemon || (cat app/build/outputs/androidTest-results/connected/debug/*.xml; exit 1)
+          script: sh ./gradlew connectedDebugAndroidTest --no-daemon || (cat app/build/outputs/androidTest-results/connected/debug/*.xml; tail -40 /tmp/emisor.log; exit 1)
       - name: Resultado
         if: always()
         run: cat android-standalone/app/build/outputs/androidTest-results/connected/debug/*.xml | cut -c1-600 | head -60

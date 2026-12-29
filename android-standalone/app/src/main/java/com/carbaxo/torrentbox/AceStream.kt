@@ -144,10 +144,11 @@ object AceStream {
         val p = pb.start()
         process = p
         val last = StringBuilder()
+        log = last
         // Hay que ir leyendo lo que escribe, o se para al llenarse la tubería
         thread(isDaemon = true) {
             runCatching {
-                p.inputStream.bufferedReader().forEachLine { l -> synchronized(last) { last.append(l).append('\n'); if (last.length > 2000) last.delete(0, 1000) } }
+                p.inputStream.bufferedReader().forEachLine { l -> synchronized(last) { last.append(l).append('\n'); if (last.length > 8000) last.delete(0, 4000) } }
             }
         }
         val end = System.currentTimeMillis() + 20_000
@@ -181,6 +182,10 @@ object AceStream {
     /** Solo para `AceTest`: recibir un canal de prueba de un emisor privado. */
     internal var testEnv: Map<String, String> = emptyMap()
     internal var testId: String? = null
+
+    /** Lo último que ha dicho el motor. */
+    private var log = StringBuilder()
+    internal val lastLog: String get() = log.let { synchronized(it) { it.toString() } }
 
     /**
      * Arranca el canal y avisa cuando ya hay vídeo: puede tardar un minuto. [onStatus] va

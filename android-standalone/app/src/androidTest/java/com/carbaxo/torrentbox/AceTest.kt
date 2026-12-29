@@ -76,7 +76,7 @@ class AceTest {
             }
         }
         println("canal: $state")
-        assertTrue(state, ok)
+        assertTrue(state + "\n" + AceStream.lastLog, ok)
 
         val end = System.currentTimeMillis() + 20_000
         while (AceStream.running && System.currentTimeMillis() < end) Thread.sleep(500)
