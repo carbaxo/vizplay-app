@@ -77,6 +77,32 @@ class HlsProbeTest {
     private val hls = CastPlan.Option("h", CastPlan.HLS, CastPlan.Kind.HLS)
     private val mp4 = CastPlan.Option("m", "video/mp4", CastPlan.Kind.MP4)
 
+    /** Un trozo TS con su índice: [type] es el tipo de vídeo que anuncia. */
+    private fun ts(type: Int): ByteArray {
+        fun packet(pid: Int, section: List<Int>) = ByteArray(188) { 0xff.toByte() }.also { b ->
+            (listOf(0x47, 0x40 or (pid shr 8), pid and 0xff, 0x10, 0) + section).forEachIndexed { i, v -> b[i] = v.toByte() }
+        }
+        val pat = listOf(0, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xf0, 0x00, 0, 0, 0, 0)
+        val pmt = listOf(2, 0xb0, 23, 0, 1, 0xc1, 0, 0, 0xe1, 0x00, 0xf0, 0, 0x0f, 0xe1, 0x01, 0xf0, 0, type, 0xe1, 0x00, 0xf0, 0, 0, 0, 0, 0)
+        return packet(0x1fff, emptyList()) + packet(0, pat) + packet(0x1000, pmt)
+    }
+
+    @Test fun `se ve que video lleva un trozo`() {
+        assertEquals("hevc", HlsProbe.tsVideo(ts(0x24)))
+        assertEquals("h264", HlsProbe.tsVideo(ts(0x1b)))
+        assertEquals("", HlsProbe.tsVideo("x".repeat(5000).toByteArray()))
+        assertEquals("", HlsProbe.tsVideo(ts(0x24).copyOf(300)))
+    }
+
+    @Test fun `lo que falla con un hevc no se vuelve a probar con otro`() {
+        val m = mapOf<String, Any?>("mal|t|hevc/eac3/x-matroska|HLS" to 100L, "mal|t|h264/ac3/x-matroska|HLS" to 100L, "bien|t|h264/aac/mp4|HLS" to true, "v|t|movie|1" to "MP4")
+        assertEquals(setOf("HLS"), CastPlan.badFor(m, "t", "hevc/ac3/mp4", 50))
+        assertEquals(setOf("HLS"), CastPlan.badFor(m, "t", "h264/ac3/x-matroska", 50))
+        assertEquals(emptySet<String>(), CastPlan.badFor(m, "t", "h264/dts/x-matroska", 50))
+        assertEquals(emptySet<String>(), CastPlan.badFor(m, "otra", "hevc/ac3/mp4", 50))
+        assertEquals(emptySet<String>(), CastPlan.badFor(m, "t", "hevc/ac3/mp4", 200))
+    }
+
     @Test fun `por el movil solo si no queda otra`() {
         assertEquals(listOf("HLS", "HLS+ts", "MP4", "HLS+movil", "ORIGINAL"), CastPlan.queue(listOf(hls, mp4, raw), false).map { it.key })
         assertEquals(listOf("ORIGINAL", "HLS", "HLS+ts", "MP4", "ORIGINAL+movil", "HLS+movil"), CastPlan.queue(listOf(raw, hls, mp4), false).map { it.key })

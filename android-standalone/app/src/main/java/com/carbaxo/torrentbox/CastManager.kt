@@ -331,12 +331,9 @@ object CastManager {
     }.getOrDefault(false)
 
     /** Lo que ha fallado con vídeos así y no ha ido nunca. Caduca: pudo ser un mal día. */
-    private fun badKinds(): Set<String> {
-        val m = memory ?: return emptySet()
-        val old = System.currentTimeMillis() - 14 * 24 * 3600_000L
-        return CastPlan.Kind.values().flatMap { listOf(it.name, "${it.name}+ts", "${it.name}+movil") }
-            .filter { m.getLong(sigKey("mal", it), 0L) > old }.toSet()
-    }
+    private fun badKinds(): Set<String> = CastPlan.badFor(
+        memory?.all.orEmpty(), tv(), sig, System.currentTimeMillis() - 14 * 24 * 3600_000L
+    )
 
     /** Lleva un rato viéndose: esta versión vale. Solo entonces cuentan los fallos de las otras. */
     private fun learn() {
@@ -378,6 +375,13 @@ object CastManager {
             mainH.post {
                 if (g != gen) return@post
                 if (r.state == HlsProbe.State.BAD) {
+                    options = options.filterIndexed { n, x -> n <= i || x.url != o.url }
+                    return@post advance()
+                }
+                // HEVC en trozos TS no lo admite ningún Google Cast: se quedaría cargando
+                if (r.video == "hevc" && !r.fmp4) {
+                    note("la tele no puede con HEVC así; se pasa a la siguiente")
+                    failedKeys.add(o.key)
                     options = options.filterIndexed { n, x -> n <= i || x.url != o.url }
                     return@post advance()
                 }
@@ -578,7 +582,14 @@ object CastManager {
     private fun armWatchdog(g: Int) {
         cancelWatchdog()
         val o = current ?: return
-        val limit = if (o.converted) 20_000L else 15_000L
+        val limit = when {
+            // El HEVC suele ir sin rehacer en la MP4: o arranca enseguida o no arranca
+            o.kind == CastPlan.Kind.MP4 && sig.startsWith("hevc") -> 10_000L
+            // Ya se ha visto que los trozos llegan: si no arranca en esto, no arranca
+            o.kind == CastPlan.Kind.HLS && o.checked && !o.viaPhone -> 15_000L
+            o.converted -> 20_000L
+            else -> 15_000L
+        }
         watchdog = object : Runnable {
             override fun run() {
                 if (g != gen) return

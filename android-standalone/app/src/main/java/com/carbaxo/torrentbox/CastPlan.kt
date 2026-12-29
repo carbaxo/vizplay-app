@@ -101,6 +101,25 @@ object CastPlan {
     }
 
     /**
+     * Versiones que esta tele no puede con vídeos como este, según lo apuntado ([memory],
+     * con claves «mal|tele|vídeo/audio/archivo|versión» y «bien|…»). Una conversión depende
+     * del vídeo y no del audio, que siempre se rehace: lo aprendido con una película HEVC
+     * vale para las demás, salvo que alguna haya ido. Lo apuntado antes de [since] caduca.
+     */
+    fun badFor(memory: Map<String, Any?>, tv: String, sig: String, since: Long): Set<String> {
+        val video = sig.substringBefore('/')
+        fun keys(k: String) = memory.entries.mapNotNull { (key, v) ->
+            val f = key.split('|')
+            if (f.size != 4 || f[0] != k || f[1] != tv || (v is Long && v <= since)) null else f[2] to f[3]
+        }
+        val bad = keys("mal")
+        val fine = keys("bien").filter { it.first.substringBefore('/') == video }.map { it.second }.toSet()
+        return bad.filter { (s, kind) ->
+            s == sig || (video.isNotBlank() && s.substringBefore('/') == video && !kind.startsWith("ORIGINAL") && kind !in fine)
+        }.map { it.second }.toSet()
+    }
+
+    /**
      * Lo que se sabe de otras veces: primero la versión que funcionó con este mismo vídeo
      * ([good]) y al final las que esta tele no puede con vídeos así ([bad]).
      */
