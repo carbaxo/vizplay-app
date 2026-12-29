@@ -1534,10 +1534,12 @@ fun LiveScreen(kids: Boolean, onPlay: (Iptv.Channel) -> Unit) {
     var adding by remember { mutableStateOf(false) }
     var find by rememberSaveable { mutableStateOf("") }
     val shown = if (kids) all.filter { it.kids || it.imported }.ifEmpty { all }
-    else all.filter { find.isBlank() || "${it.clean} ${it.group.orEmpty()}".contains(find.trim(), ignoreCase = true) }
+    else Iptv.search(all, find)
     if (adding) AddAceDialog { adding = false }
     val groups = shown.groupBy { it.group?.ifBlank { null } ?: "Canales" }
 
+    Column(Modifier.fillMaxSize()) {
+    if (!kids) ChannelSearch(find) { find = it }
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = if (Tv.isTv) 4.dp else 12.dp),
         contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)
@@ -1561,11 +1563,6 @@ fun LiveScreen(kids: Boolean, onPlay: (Iptv.Channel) -> Unit) {
                 Button(
                     onClick = { adding = true }, shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)
                 ) { Text("Añadir canal") }
-                // Una lista M3U puede traer cientos de canales
-                if (all.size > 30) OutlinedTextField(
-                    value = find, onValueChange = { find = it }, label = { Text("Buscar un canal") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-                )
             }
         }
 
@@ -1608,6 +1605,45 @@ fun LiveScreen(kids: Boolean, onPlay: (Iptv.Channel) -> Unit) {
                 color = Muted, style = MaterialTheme.typography.bodySmall
             )
         }
+    }
+    }
+}
+
+/** Busca entre los canales que ya están en la app. En la tele se puede dictar. */
+@Composable
+private fun ChannelSearch(text: String, onChange: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val fm = androidx.compose.ui.platform.LocalFocusManager.current
+    val voice = remember {
+        Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "es-ES")
+            .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "¿Qué canal?")
+    }
+    val canTalk = remember { voice.resolveActivity(ctx.packageManager) != null }
+    val talk = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        r.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(onChange)
+    }
+    Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (canTalk && Tv.isTv) {
+            FilledIconButton(
+                onClick = { runCatching { talk.launch(voice) } },
+                colors = IconButtonDefaults.filledIconButtonColors(containerColor = Accent, contentColor = Color.White),
+                modifier = Modifier.size(52.dp).tvFocusRing(androidx.compose.foundation.shape.CircleShape)
+            ) { Icon(Icons.Filled.Mic, "Buscar hablando") }
+            Spacer(Modifier.width(12.dp))
+        }
+        OutlinedTextField(
+            value = text, onValueChange = onChange, placeholder = { Text("Buscar un canal") }, singleLine = true,
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            trailingIcon = {
+                if (text.isNotEmpty()) IconButton(onClick = { onChange("") }) { Icon(Icons.Filled.Close, "Borrar") }
+                else if (canTalk && !Tv.isTv) IconButton(onClick = { runCatching { talk.launch(voice) } }) { Icon(Icons.Filled.Mic, "Buscar hablando") }
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { fm.clearFocus() }),
+            modifier = Modifier.fillMaxWidth().tvLeaveField().tvFocusRing(NfShape, scale = 1f)
+        )
     }
 }
 

@@ -190,6 +190,16 @@ object Iptv {
         return out
     }
 
+    private fun plain(s: String) =
+        java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}"), "")
+
+    /** Los de [all] que tienen todas las palabras de [q] en el nombre o en el grupo, sin mirar tildes. */
+    fun search(all: List<Channel>, q: String): List<Channel> {
+        val words = plain(q).split(Regex("\\s+")).filter { it.isNotEmpty() }
+        return if (words.isEmpty()) all
+        else all.filter { c -> plain("${c.clean} ${c.group.orEmpty()}").let { t -> words.all { it in t } } }
+    }
+
     private var appCtx: android.content.Context? = null
 
     fun init(ctx: android.content.Context) { appCtx = ctx.applicationContext }

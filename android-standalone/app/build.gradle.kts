@@ -1,3 +1,6 @@
+import java.net.URI
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -29,9 +32,9 @@ val motorAce = tasks.register("motorAce") {
             val (target, sha) = v
             val name = "outpace-$motorVersion-$target"
             val tgz = File(temporaryDir, "$name.tar.gz")
-            java.net.URI("https://github.com/outpace-stream/outpace-engine/releases/download/v$motorVersion/$name.tar.gz")
+            URI("https://github.com/outpace-stream/outpace-engine/releases/download/v$motorVersion/$name.tar.gz")
                 .toURL().openStream().use { i -> tgz.outputStream().use { i.copyTo(it) } }
-            val got = java.security.MessageDigest.getInstance("SHA-256").digest(tgz.readBytes()).joinToString("") { "%02x".format(it) }
+            val got = MessageDigest.getInstance("SHA-256").digest(tgz.readBytes()).joinToString("") { "%02x".format(it) }
             if (got != sha) throw GradleException("El motor $name no es el esperado: $got")
             project.copy {
                 from(project.tarTree(project.resources.gzip(tgz))) { include("*/outpace") }

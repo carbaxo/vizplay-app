@@ -33,4 +33,16 @@ class AceStreamTest {
         assertEquals(listOf("acestream://$id", "https://ejemplo.com/dos.m3u8"), l.map { it.url })
         assertEquals("A", l[0].group)
     }
+
+    @Test fun `el buscador mira nombre y grupo, sin tildes`() {
+        val l = listOf(
+            Iptv.Channel("Cuéntame", "https://a", group = "Cine y series"),
+            Iptv.Channel("TV Canaria", "https://b", group = "Autonómicos"),
+            Iptv.Channel("TVG", "https://c", group = "Autonómicos")
+        )
+        assertEquals(listOf("Cuéntame"), Iptv.search(l, "cuentame").map { it.name })
+        assertEquals(listOf("TV Canaria"), Iptv.search(l, "AUTONOMICOS canaria ").map { it.name })
+        assertEquals(l, Iptv.search(l, " "))
+        assertEquals(emptyList<Iptv.Channel>(), Iptv.search(l, "nada"))
+    }
 }
