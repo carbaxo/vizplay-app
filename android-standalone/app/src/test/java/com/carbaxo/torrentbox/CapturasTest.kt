@@ -334,6 +334,12 @@ class CapturasMovilQrTest : Capturas() {
     fun recorrido() {
         abrir(false)
         dialogo("movil-9-qr") { QrLoginDialog {} }
+        dialogo("movil-11-pistas") {
+            TrackDialog(
+                listOf(CastPlan.Pick("a", "Español"), CastPlan.Pick("b", "Inglés")),
+                listOf(CastPlan.Pick("c", "Español"), CastPlan.Pick("d", "Inglés")), "a", "c", false, {}
+            ) { _, _ -> }
+        }
         Sync.email = "ejemplo@correo.com"
         QrLogin.offer(QrLogin.text(QrLogin.Target("192.168.1.20", 4000, ByteArray(32), "Tablet")))
         dialogo("movil-10-qr-confirmar") { QrConfirm() }

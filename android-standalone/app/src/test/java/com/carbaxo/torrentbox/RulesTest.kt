@@ -201,6 +201,17 @@ class CastPlanTest {
         assertTrue(p.warning.isNotBlank())
     }
 
+    @Test fun `al elegir audio y subtitulos se pide esa version`() {
+        val i = infos("h264", "spa" to "aac", "eng" to "aac").put("modelUrl", "https://rd/{audio}/{subtitles}/{audioCodec}/{quality}.{format}")
+        i.getJSONObject("details").put("subtitles", JSONObject().put("spa1", JSONObject().put("lang_iso", "spa")))
+        assertEquals(CastPlan.Kind.ORIGINAL, CastPlan.build("https://rd/a.mkv", i, trans, es).options[0].kind)
+        val p = CastPlan.build("https://rd/a.mkv", i, trans, es, "eng1", "spa1")
+        assertEquals("https://rd/eng1/spa1/aac/full.m3u8", p.options[0].url)
+        assertEquals("https://rd/eng1/spa1/aac/full.mp4", p.options[1].url)
+        assertEquals("eng1", p.audio); assertEquals("spa1", p.sub)
+        assertEquals(listOf("Español", "Inglés"), p.audios.map { it.name })
+    }
+
     @Test fun `capitulo siguiente`() = assertNull(History.nextEpisode(mapOf(1 to 3), 1, 3))
 }
 

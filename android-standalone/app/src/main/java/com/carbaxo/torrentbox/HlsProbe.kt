@@ -63,8 +63,10 @@ object HlsProbe {
 
     private class Got(val ok: Boolean, val cors: Boolean, val url: String, val text: String, val note: String)
 
-    /** Convertir desde la mitad tarda en arrancar: al primer trozo se le da más tiempo. */
-    private val patient = http.newBuilder().readTimeout(20, TimeUnit.SECONDS).callTimeout(22, TimeUnit.SECONDS).build()
+    /** Al enviar no se hace esperar: si la mitad no está ya, se empieza y se salta luego. */
+    private val quick = http.newBuilder().callTimeout(5, TimeUnit.SECONDS).build()
+    /** Con el vídeo ya en marcha no hay prisa. */
+    private val patient = http.newBuilder().readTimeout(25, TimeUnit.SECONDS).callTimeout(28, TimeUnit.SECONDS).build()
 
     private fun get(url: String, text: Boolean, client: OkHttpClient = http): Got = runCatching {
         val req = Request.Builder().url(url).header("Origin", "https://www.gstatic.com").build()
@@ -82,6 +84,8 @@ object HlsProbe {
         var list = get(url, true)
         if (!list.ok || !list.text.trimStart().startsWith("#EXTM3U")) return Result(State.BAD, note = "lista: ${list.note}")
         var cors = list.cors
+        // Lo que la lista dice que lleva: si la tele la rechaza, suele ser por esto
+        val codecs = Regex("CODECS=\"([^\"]+)\"").find(list.text)?.groupValues?.get(1)?.let { " [$it]" }.orEmpty()
         variant(list.text, list.url)?.let { v ->
             list = get(v, true)
             if (!list.ok) return Result(State.BAD, note = "lista interior: ${list.note}")
@@ -91,7 +95,7 @@ object HlsProbe {
         val first = m.segments.firstOrNull() ?: return Result(State.BAD, note = "lista sin vídeo")
 
         fun done(seg: Got, seekable: Boolean, note: String) =
-            Result(if (cors && seg.cors) State.OK else State.NO_CORS, seekable, m.map != null, !m.ended, note)
+            Result(if (cors && seg.cors) State.OK else State.NO_CORS, seekable, m.map != null, !m.ended, note + codecs)
 
         var why = ""
         if (startSec > 0) {
@@ -100,13 +104,10 @@ object HlsProbe {
             // Sin final, la tele la toma por un directo y no deja empezar por la mitad
             if (!m.ended) why = "lista sin final, $ready"
             else if (at == null) why = "la lista es más corta, $ready"
-            else for (i in 0..2) {
-                val g = get(at.url, false, patient)
+            else {
+                val g = get(at.url, false, quick)
                 if (g.ok) return done(g, true, "bien desde donde ibas")
                 why = "ese trozo: ${g.note}"
-                // Un «todavía no» se contesta al momento; si ha agotado el tiempo, no se insiste
-                if (!g.note.startsWith("HTTP") || i == 2) break
-                Thread.sleep(retryMs)
             }
         }
         val s = get(first.url, false)
@@ -114,12 +115,14 @@ object HlsProbe {
         return done(s, startSec <= 0, if (startSec > 0) "solo desde el principio ($why)" else "bien")
     }
 
-    internal var retryMs = 3000L
-
-    /** La lista ya llega hasta ahí. Solo mira las listas: no molesta a la conversión en marcha. */
+    /** Ya se puede saltar a [sec]: la lista llega hasta ahí y, si está completa, el trozo sale. */
     fun reaches(url: String, sec: Double): Boolean {
         var l = get(url, true)
         variant(l.text, l.url)?.let { l = get(it, true) }
-        return l.ok && media(l.text, l.url).segments.lastOrNull()?.let { it.start + it.length > sec + 30 } == true
+        if (!l.ok) return false
+        val m = media(l.text, l.url)
+        if (!m.ended) return m.segments.lastOrNull()?.let { it.start + it.length > sec + 30 } == true
+        val at = m.segments.firstOrNull { sec < it.start + it.length } ?: return false
+        return get(at.url, false, patient).ok
     }
 }

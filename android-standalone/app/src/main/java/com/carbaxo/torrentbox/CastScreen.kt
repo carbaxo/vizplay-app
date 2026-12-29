@@ -3,6 +3,7 @@ package com.carbaxo.torrentbox
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -51,6 +52,11 @@ fun CastScreen(onClose: () -> Unit) {
         CastManager.castUrl(url, c.copy(resumeMs = if (CastManager.resumeMs > 0) CastManager.resumeMs else if (pos > 5000) pos else c.resumeMs))
     }
 
+    var tracks by remember { mutableStateOf(false) }
+    if (tracks) TrackDialog(
+        CastManager.audios, CastManager.subs, CastManager.audio, CastManager.sub, CastManager.keepsPlace, onClose = { tracks = false }
+    ) { a, s -> tracks = false; CastManager.pickTracks(a, s) }
+
     fun seek(ms: Long) = CastManager.seek(ms)
 
     Column(
@@ -89,6 +95,7 @@ fun CastScreen(onClose: () -> Unit) {
             CastManager.Jump.NONE -> {}
         }
         if (CastManager.warning.isNotBlank()) Text(CastManager.warning, color = WarnAmber, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+        else if (playing) Text("Puedes apagar la pantalla del móvil: la tele sigue sola.", color = Muted, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
 
         Column(Modifier.widthIn(max = 560.dp)) {
             Slider(
@@ -120,6 +127,8 @@ fun CastScreen(onClose: () -> Unit) {
             if (CastManager.playCtx.episode > 0) OutlinedButton(onClick = { CastManager.next() }, shape = NfShape) {
                 Icon(Icons.Filled.SkipNext, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Siguiente")
             }
+            if (CastManager.audios.size > 1 || CastManager.subs.isNotEmpty())
+                OutlinedButton(onClick = { tracks = true }, shape = NfShape) { Text("Audio y subtítulos") }
             if (CastManager.playCtx.tmdbId > 0) OutlinedButton(onClick = { change = true }, shape = NfShape) { Text("Cambiar enlace") }
             OutlinedButton(onClick = { CastManager.stop(); onClose() }, shape = NfShape) { Text("Parar") }
             OutlinedButton(onClick = { CastManager.disconnect(); onClose() }, shape = NfShape) { Text("Desconectar") }
@@ -131,4 +140,46 @@ fun CastScreen(onClose: () -> Unit) {
             if (more) SelectionContainer { Text(CastManager.details, color = Muted, style = MaterialTheme.typography.labelSmall) }
         }
     }
+}
+
+/** Elegir audio y subtítulos de lo que se ve en la tele. */
+@Composable
+internal fun TrackDialog(
+    audios: List<CastPlan.Pick>, subs: List<CastPlan.Pick>, audio: String, sub: String, keepsPlace: Boolean,
+    onClose: () -> Unit, onPick: (String, String) -> Unit
+) {
+    var a by remember { mutableStateOf(audio) }
+    var s by remember { mutableStateOf(sub) }
+
+    @Composable
+    fun row(name: String, on: Boolean, pick: () -> Unit) = Row(
+        Modifier.fillMaxWidth().clip(NfShape).clickable(onClick = pick).padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RadioButton(selected = on, onClick = null, modifier = Modifier.padding(10.dp), colors = RadioButtonDefaults.colors(selectedColor = Accent))
+        Text(name)
+    }
+
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Audio y subtítulos") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Audio", color = Muted, style = MaterialTheme.typography.labelLarge)
+                audios.forEach { row(it.name, it.id == a) { a = it.id } }
+                Spacer(Modifier.height(12.dp))
+                Text("Subtítulos", color = Muted, style = MaterialTheme.typography.labelLarge)
+                row("Sin subtítulos", s.isBlank()) { s = "" }
+                subs.forEach { row(it.name, it.id == s) { s = it.id } }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    if (keepsPlace) "La tele tardará unos segundos en volver a ponerlo."
+                    else "Con este enlace, al cambiarlo la película vuelve a empezar.",
+                    color = if (keepsPlace) Muted else WarnAmber, style = MaterialTheme.typography.bodySmall
+                )
+            }
+        },
+        confirmButton = { Button(onClick = { onPick(a, s) }, enabled = a != audio || s != sub, shape = NfShape) { Text("Poner") } },
+        dismissButton = { TextButton(onClick = onClose) { Text("Cancelar") } }
+    )
 }

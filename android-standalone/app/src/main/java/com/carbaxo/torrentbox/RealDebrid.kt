@@ -114,12 +114,17 @@ object RealDebrid {
      * la última. La elección la hace [CastPlan]; aquí solo se le pregunta a RD qué
      * lleva el archivo por dentro y qué conversiones ofrece.
      */
-    fun castPlan(url: String, onDone: (CastPlan.Plan) -> Unit) {
+    fun castPlan(url: String, audio: String, sub: String, onDone: (CastPlan.Plan) -> Unit) {
         val id = idsByUrl[url]
         io.submit {
+            // Las dos preguntas a la vez: es la mitad de espera
+            var trans: org.json.JSONObject? = null
+            val t = kotlin.concurrent.thread(isDaemon = true) {
+                trans = id?.let { runCatching { rd("GET", "/streaming/transcode/$it") }.getOrNull() }
+            }
             val infos = id?.let { runCatching { rd("GET", "/streaming/mediaInfos/$it") }.getOrNull() }
-            val trans = id?.let { runCatching { rd("GET", "/streaming/transcode/$it") }.getOrNull() }
-            onDone(CastPlan.build(url, infos, trans, Prefs.languageOrder.toList()))
+            t.join()
+            onDone(CastPlan.build(url, infos, trans, Prefs.languageOrder.toList(), audio, sub))
         }
     }
 

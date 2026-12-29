@@ -33,8 +33,12 @@ object CastPlan {
         /** HLS con trozos MP4 en vez de TS. */
         val fmp4: Boolean = false,
         /** Lista HLS que aún crece mientras Real-Debrid convierte. */
-        val grows: Boolean = false
+        val grows: Boolean = false,
+        /** Ya se ha mirado con [HlsProbe]. */
+        val checked: Boolean = false
     ) {
+        /** Para recordar qué versión le va bien a cada tele. */
+        val key: String get() = kind.name + if (viaPhone) "+movil" else ""
         /** Va convertida a AAC: suena seguro. */
         val converted: Boolean get() = kind != Kind.ORIGINAL
         /** Se puede empezar por la mitad. Las conversiones en MP4/WebM son al vuelo. */
@@ -54,19 +58,51 @@ object CastPlan {
         /** Algo que conviene avisar (puede quedarse sin sonido), o vacío. */
         val warning: String,
         /** Qué lleva el vídeo por dentro, para los detalles del envío. */
-        val about: String = ""
+        val about: String = "",
+        /** Vídeo y audio que lleva: con los mismos, la tele se porta igual. */
+        val sig: String = "",
+        /** Para elegir desde el móvil; vacío si no se puede. */
+        val audios: List<Pick> = emptyList(),
+        val subs: List<Pick> = emptyList(),
+        /** Audio que va a sonar y subtítulo puesto (vacío = ninguno). */
+        val audio: String = "", val sub: String = ""
     )
 
-    /**
-     * Una versión, con sus repuestos detrás: la misma a través del móvil, por si la tele
-     * no llega a Real-Debrid, y la misma desde el principio, por si no puede empezar por
-     * la mitad ([resume]).
-     */
-    fun withBackups(o: Option, resume: Boolean, phone: Boolean): List<Option> = buildList {
-        add(o)
-        if (phone && !o.viaPhone) add(o.copy(viaPhone = true))
-        if (resume && o.kind == Kind.HLS && !o.fromStart) add(o.copy(fromStart = true))
+    /** Una pista, con el nombre que se enseña. */
+    data class Pick(val id: String, val name: String)
+
+    private fun picks(l: List<Track>): List<Pick> {
+        val seen = HashMap<String, Int>()
+        return l.map { t ->
+            val n = runCatching { java.util.Locale(t.lang).getDisplayLanguage(java.util.Locale("es")) }.getOrDefault(t.lang)
+                .takeIf { it.isNotBlank() && t.lang != "und" }?.replaceFirstChar { it.uppercase() } ?: "Sin nombre"
+            val k = (seen[n] ?: 0) + 1
+            seen[n] = k
+            Pick(t.id, if (k > 1) "$n $k" else n)
+        }
     }
+
+    /**
+     * Los envíos en el orden en que se prueban: primero lo que la tele coge sola, y a
+     * través del móvil solo cuando no queda otra, porque obliga a tenerlo cerca. Con
+     * VPN en el móvil es al revés: los enlaces pueden valer solo para él.
+     */
+    fun queue(options: List<Option>, vpn: Boolean): List<Option> {
+        // El original que no pinta bien va el último de todos
+        val best = options.firstOrNull()?.kind == Kind.ORIGINAL
+        val (raw, conv) = options.partition { it.kind == Kind.ORIGINAL }
+        val main = if (best) options.take(1) + conv else conv
+        val phone = main.filter { it.kind == Kind.HLS || it.kind == Kind.ORIGINAL }.map { it.copy(viaPhone = true) }
+        val rest = if (best) raw.drop(1) else raw
+        return if (vpn) main.flatMap { o -> listOf(o) + phone.filter { it.url == o.url } } + rest else main + phone + rest
+    }
+
+    /**
+     * Lo que se sabe de otras veces: primero la versión que funcionó con este mismo vídeo
+     * ([good]) y al final las que esta tele no puede con vídeos así ([bad]).
+     */
+    fun learned(q: List<Option>, good: String?, bad: Set<String>): List<Option> =
+        q.sortedBy { if (it.key == good) 0 else if (it.key in bad) 2 else 1 }
 
     const val HLS = "application/x-mpegURL"
 
@@ -133,17 +169,19 @@ object CastPlan {
         }
     }
 
-    fun build(url: String, infos: JSONObject?, trans: JSONObject?, order: List<String>): Plan {
+    fun build(url: String, infos: JSONObject?, trans: JSONObject?, order: List<String>, pickAudio: String = "", pickSub: String = ""): Plan {
         val real = mimeFor(url)
         if (real == HLS) return Plan(listOf(Option(url, HLS, Kind.HLS)), 0.0, "")
 
         val video = tracks(infos, "video")
         val audio = tracks(infos, "audio")
-        val wanted = audioTrack(audio, order)
+        val text = tracks(infos, "subtitles")
+        val wanted = audio.firstOrNull { it.id == pickAudio } ?: audioTrack(audio, order)
+        val sub = text.firstOrNull { it.id == pickSub }
         val first = audio.firstOrNull()
         // La tele reproduce la PRIMERA pista del archivo: si el idioma preferido está
         // en otra, el original sonaría en el idioma que no es.
-        val native = real != "video/x-msvideo" &&
+        val native = sub == null && real != "video/x-msvideo" &&
             video.isNotEmpty() && video.all { it.codec in TV_VIDEO } &&
             first != null && first.codec in TV_AUDIO && (wanted == null || wanted == first)
 
@@ -156,10 +194,13 @@ object CastPlan {
         // Conversión con el audio elegido, si RD da la plantilla de la dirección
         val model = infos?.optString("modelUrl").orEmpty()
         val need = listOf("{audio}", "{subtitles}", "{audioCodec}", "{quality}", "{format}")
-        if (wanted != null && wanted != first && model.startsWith("http") && need.all { it in model }) {
-            val u = model.replace("{audio}", wanted.id).replace("{subtitles}", "none")
+        val can = model.startsWith("http") && need.all { it in model }
+        if (can && wanted != null && (wanted != first || sub != null)) {
+            val u = model.replace("{audio}", wanted.id).replace("{subtitles}", sub?.id ?: "none")
                 .replace("{audioCodec}", "aac").replace("{quality}", "full")
             out.add(Option(u.replace("{format}", "m3u8"), HLS, Kind.HLS))
+            // También en MP4: si no, al cambiar de versión cambiaría el idioma
+            out.add(Option(u.replace("{format}", "mp4"), "video/mp4", Kind.MP4))
         }
         best(group(trans, "apple"))?.let { out.add(Option(it, HLS, Kind.HLS)) }
         best(group(trans, "liveMP4"))?.let { out.add(Option(it, "video/mp4", Kind.MP4)) }
@@ -172,6 +213,9 @@ object CastPlan {
             (video.map { it.codec } + audio.map { "${it.lang} ${it.codec}".trim() }).joinToString(", ")
         val warning = if (native || out.any { it.converted }) "" else
             "Real-Debrid no ofrece una versión para la tele de este enlace. Si no se oye, prueba otro."
-        return Plan(out.distinct(), infos?.optDouble("duration", 0.0)?.takeIf { !it.isNaN() } ?: 0.0, warning, about)
+        return Plan(out.distinct(), infos?.optDouble("duration", 0.0)?.takeIf { !it.isNaN() } ?: 0.0, warning, about,
+            sig = listOf(video.firstOrNull()?.codec.orEmpty(), first?.codec.orEmpty(), real.substringAfter('/')).joinToString("/"),
+            audios = if (can) picks(audio) else emptyList(), subs = if (can) picks(text) else emptyList(),
+            audio = (wanted ?: first)?.id.orEmpty(), sub = if (can) sub?.id.orEmpty() else "")
     }
 }

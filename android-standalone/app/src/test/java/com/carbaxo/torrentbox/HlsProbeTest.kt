@@ -47,7 +47,6 @@ class HlsProbeTest {
     }
 
     @Test fun `si el trozo de la mitad no llega, solo desde el principio`() {
-        HlsProbe.retryMs = 10
         val r = probe(455.0) { if (it == "/in/s45.ts") null else full(it) }
         assertEquals(HlsProbe.State.OK, r.state); assertFalse(r.seekable)
     }
@@ -55,12 +54,6 @@ class HlsProbeTest {
     @Test fun `una lista sin final no deja empezar por la mitad, pero se espera`() {
         val r = probe(455.0) { full(it, list) }
         assertFalse(r.seekable); assertTrue(r.grows)
-    }
-
-    @Test fun `si el trozo tarda un poco en estar, se insiste`() {
-        HlsProbe.retryMs = 10
-        var asked = 0
-        assertTrue(probe(455.0) { if (it == "/in/s45.ts" && asked++ < 2) null else full(it) }.seekable)
     }
 
     @Test fun `el nombre dice si la tele podra con el`() {
@@ -80,10 +73,20 @@ class HlsProbeTest {
     @Test fun `trozos en mp4`() =
         assertTrue(probe(0.0) { full(it, list.replace("#EXTINF:10.0,\ns0", "#EXT-X-MAP:URI=\"i.mp4\"\n#EXTINF:10.0,\ns0") + "#EXT-X-ENDLIST\n") }.fmp4)
 
-    @Test fun `cada version lleva sus repuestos`() {
-        val o = CastPlan.Option("https://rd/x.m3u8", CastPlan.HLS, CastPlan.Kind.HLS)
-        val l = CastPlan.withBackups(o, resume = true, phone = true)
-        assertEquals(listOf(false, true, false), l.map { it.viaPhone })
-        assertEquals(listOf(true, true, false), l.map { it.seekable })
+    private val raw = CastPlan.Option("o", "video/mp4", CastPlan.Kind.ORIGINAL)
+    private val hls = CastPlan.Option("h", CastPlan.HLS, CastPlan.Kind.HLS)
+    private val mp4 = CastPlan.Option("m", "video/mp4", CastPlan.Kind.MP4)
+
+    @Test fun `por el movil solo si no queda otra`() {
+        assertEquals(listOf("HLS", "MP4", "HLS+movil", "ORIGINAL"), CastPlan.queue(listOf(hls, mp4, raw), false).map { it.key })
+        assertEquals(listOf("ORIGINAL", "HLS", "MP4", "ORIGINAL+movil", "HLS+movil"), CastPlan.queue(listOf(raw, hls, mp4), false).map { it.key })
+        assertEquals("HLS+movil", CastPlan.queue(listOf(hls, mp4, raw), true)[1].key)
+    }
+
+    @Test fun `se empieza por la que ya funciono y acaba por las que no`() {
+        val q = CastPlan.queue(listOf(hls, mp4, raw), false)
+        assertEquals("MP4", CastPlan.learned(q, "MP4", emptySet())[0].key)
+        assertEquals(listOf("MP4", "HLS+movil", "ORIGINAL", "HLS"), CastPlan.learned(q, null, setOf("HLS")).map { it.key })
+        assertEquals(q, CastPlan.learned(q, null, emptySet()))
     }
 }
