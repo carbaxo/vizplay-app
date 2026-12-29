@@ -114,7 +114,9 @@ object AceStream {
     /** Lo pone en marcha si no lo está. Tarda uno o dos segundos: no llamar desde la pantalla. */
     @Synchronized
     internal fun start(ctx: Context): Int {
-        process?.let { if (it.running()) return port }
+        // `process` es el `sh` que lo envuelve, que sigue vivo aunque el motor se haya caído
+        if (running && runCatching { get("/healthz").first == 200 }.getOrDefault(false)) return port
+        kill()
         val data = File(ctx.noBackupFilesDir, "outpace").apply { mkdirs() }
         val cache = File(ctx.cacheDir, "outpace").apply { deleteRecursively(); mkdirs() }
         port = ServerSocket(0).use { it.localPort }
@@ -177,11 +179,10 @@ object AceStream {
     private fun get(path: String): Pair<Int, String> =
         http.newCall(Request.Builder().url("http://127.0.0.1:$port$path").build()).execute().use { it.code to (it.body?.string() ?: "") }
 
-    private fun path(url: String) = "/streams/ace/" + (testId ?: url.removePrefix(SCHEME))
+    private fun path(url: String) = "/streams/ace/" + url.removePrefix(SCHEME)
 
     /** Solo para `AceTest`: recibir un canal de prueba de un emisor privado. */
     internal var testEnv: Map<String, String> = emptyMap()
-    internal var testId: String? = null
 
     /** Lo último que ha dicho el motor. */
     private var log = StringBuilder()

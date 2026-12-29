@@ -7,12 +7,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
 import java.net.Socket
-import java.net.URL
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -27,7 +26,7 @@ class AceTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val ctx = inst.targetContext
 
-    @After fun quitarLoDePrueba() { AceStream.testEnv = emptyMap(); AceStream.testId = null }
+    @After fun quitarLoDePrueba() { AceStream.testEnv = emptyMap() }
 
     @Test fun unCanalSeVeYLuegoElMotorSePara() {
         // Si queda en marcha el de la otra prueba, no haría caso de los ajustes de esta
@@ -49,19 +48,14 @@ class AceTest {
                 }
             }
         }
-        assertTrue(answer, answer.contains("\"content_id\""))
-        // La ficha del canal, que en un canal público llegaría de la red
-        val con = URL("http://$HOST:7801/broadcast/prueba").openConnection().apply { setRequestProperty("Host", "127.0.0.1:7801") }
-        val card = File(ctx.noBackupFilesDir, "prueba.acelive").apply { writeBytes(con.getInputStream().use { it.readBytes() }) }
-        AceStream.testEnv = mapOf(
-            "OUTPACE_PRIVATE_PEERS" to "$HOST:8621",
-            "OUTPACE_PRIVATE_DESCRIPTORS" to "{\"prueba\":\"${card.path}\"}"
-        )
-        AceStream.testId = "local:prueba"
+        val id = Regex("\"content_id\":\"([0-9a-f]{40})\"").find(answer)?.groupValues?.get(1)
+        assertNotNull(answer, id)
+        // El canal no está en ningún catálogo: su ficha se le pide también al emisor
+        AceStream.testEnv = mapOf("OUTPACE_ACE_PEERS" to "$HOST:8621", "OUTPACE_BEP9_CONTENT_ID_FALLBACK" to "1")
 
         var state = "sin reproductor"
         var ok = false
-        val intent = Intent(ctx, PlayerActivity::class.java).putExtra("url", "acestream://0123456789abcdef0123456789abcdef01234567").putExtra("name", "Prueba")
+        val intent = Intent(ctx, PlayerActivity::class.java).putExtra("url", "acestream://$id").putExtra("name", "Prueba")
         ActivityScenario.launch<PlayerActivity>(intent).use { s ->
             val end = System.currentTimeMillis() + 60_000
             while (!ok && System.currentTimeMillis() < end) {
