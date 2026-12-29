@@ -231,6 +231,18 @@ class SpeedTest {
     private fun first(speed: Double?, last: Sources.Last? = null) =
         Sources.rank(todos, listOf("es-ES", "en"), emptySet(), last, speed, 120).first().infoHash
 
+    @Test fun `a una tele que rechaza conversiones, otro enlace solo si es igual de bueno`() {
+        val top = r("top", "1080p", 5.0, name = "Peli.1080p.AC3.x264.mkv")
+        val aac = r("aac", "1080p", 4.5, name = "Peli.1080p.AAC.x264.mkv").copy(seeders = 5)
+        fun f(vararg l: Search.Result, tv: Boolean = true) =
+            Sources.rank(l.toList(), listOf("es-ES", "en"), emptySet(), null, null, 120, tv).first().infoHash
+        assertEquals("aac", f(top, aac))
+        assertEquals("top", f(top, aac, tv = false))
+        assertEquals("top", f(top, aac.copy(lang = "en")))
+        assertEquals("top", f(top, aac.copy(quality = "720p")))
+        assertEquals("top", f(top, aac.copy(sizeBytes = 1_000_000_000L)))
+    }
+
     @Test fun `con buena conexion sale 1080p y no 4K`() = assertEquals("normal", first(300.0))
 
     @Test fun `sin saber la velocidad, un 1080p que no pese demasiado`() = assertEquals("normal", first(null))

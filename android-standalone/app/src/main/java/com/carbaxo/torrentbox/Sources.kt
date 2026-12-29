@@ -114,12 +114,29 @@ object Sources {
             if (need <= 12) n += 10
             if (speed != null && need * 3 <= speed) n += 15
             if (r.pack) n -= 40
-            if (tv) n += CastPlan.nameScore(r.name)
             n += when { r.seeders >= 50 -> 30; r.seeders >= 10 -> 20; r.seeders > 0 -> 10; else -> 0 }
             return n
         }
         val sorted = list.sortedByDescending { score(it) }
-        return if (speed == null) sorted else SpeedRules.order(sorted, minutes, speed) { cam(it) }
+        val out = if (speed == null) sorted else SpeedRules.order(sorted, minutes, speed) { cam(it) }
+        return if (tv) forTv(out, cached) else out
+    }
+
+    /**
+     * Para una tele que ya ha rechazado las conversiones, y solo entonces: si hay otro
+     * enlace IGUAL de bueno (idioma, calidad, peso parecido, igual de inmediato) que ella
+     * entienda sin convertir, va primero. Si no lo hay, la elección no cambia.
+     */
+    private fun forTv(l: List<Search.Result>, cached: Set<String>): List<Search.Result> {
+        val top = l.firstOrNull() ?: return l
+        if (CastPlan.nameScore(top.name) > 0) return l
+        fun ready(r: Search.Result) = r.infoHash in cached || r.engine.contains(Search.ENGINE_RD)
+        val alt = l.firstOrNull {
+            CastPlan.nameScore(it.name) > 0 && it.lang == top.lang && it.quality == top.quality && !cam(it) &&
+                ready(it) == ready(top) && it.pack == top.pack && top.sizeBytes > 0 &&
+                it.sizeBytes >= top.sizeBytes * 0.6 && it.sizeBytes <= top.sizeBytes * 1.5
+        } ?: return l
+        return listOf(alt) + (l - alt)
     }
 
     // ------------------------------------------------------------------
@@ -246,7 +263,7 @@ object Sources {
                                 if (spare == null || need < spare!!.first) spare = Triple(need, out.url, r)
                                 val lighter = rank(
                                     list.drop(i + 1).filter { it.lang == r.lang && !cam(it) && SpeedRules.need(it, mins) < need },
-                                    Prefs.languageOrder, RealDebrid.cachedHashes, null, s.mbps, mins, CastManager.connected
+                                    Prefs.languageOrder, RealDebrid.cachedHashes, null, s.mbps, mins, CastManager.pickyTv
                                 )
                                 onStatus("Tu internet va a ${SpeedRules.text(s.mbps)}. Buscando una versión más ligera…")
                                 attempt(lighter, 0, null)
@@ -262,7 +279,7 @@ object Sources {
         fun go(list: List<Search.Result>, errs: List<String>) {
             // No se cuela un enlace en un idioma que no se ha pedido mientras haya otro
             val speed = Speed.current(if (measure) 30 * 60_000L else 6 * 3600_000L)?.mbps
-            val ranked = rank(list, Prefs.languageOrder, RealDebrid.cachedHashes, last(titleId), speed, mins, tv = CastManager.connected)
+            val ranked = rank(list, Prefs.languageOrder, RealDebrid.cachedHashes, last(titleId), speed, mins, tv = CastManager.pickyTv)
             val mine = ranked.filter { it.lang == null || it.lang == "multi" || it.lang in Prefs.languageOrder }
             attempt(mine.ifEmpty { ranked }, 0, errs.firstOrNull() ?: if (list.isEmpty()) "No se han encontrado enlaces." else null)
         }

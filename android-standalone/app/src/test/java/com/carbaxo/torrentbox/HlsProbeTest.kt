@@ -78,15 +78,15 @@ class HlsProbeTest {
     private val mp4 = CastPlan.Option("m", "video/mp4", CastPlan.Kind.MP4)
 
     @Test fun `por el movil solo si no queda otra`() {
-        assertEquals(listOf("HLS", "MP4", "HLS+movil", "ORIGINAL"), CastPlan.queue(listOf(hls, mp4, raw), false).map { it.key })
-        assertEquals(listOf("ORIGINAL", "HLS", "MP4", "ORIGINAL+movil", "HLS+movil"), CastPlan.queue(listOf(raw, hls, mp4), false).map { it.key })
+        assertEquals(listOf("HLS", "HLS+ts", "MP4", "HLS+movil", "ORIGINAL"), CastPlan.queue(listOf(hls, mp4, raw), false).map { it.key })
+        assertEquals(listOf("ORIGINAL", "HLS", "HLS+ts", "MP4", "ORIGINAL+movil", "HLS+movil"), CastPlan.queue(listOf(raw, hls, mp4), false).map { it.key })
         assertEquals("HLS+movil", CastPlan.queue(listOf(hls, mp4, raw), true)[1].key)
     }
 
     @Test fun `se empieza por la que ya funciono y acaba por las que no`() {
         val q = CastPlan.queue(listOf(hls, mp4, raw), false)
         assertEquals("MP4", CastPlan.learned(q, "MP4", emptySet())[0].key)
-        assertEquals(listOf("MP4", "HLS+movil", "ORIGINAL", "HLS"), CastPlan.learned(q, null, setOf("HLS")).map { it.key })
+        assertEquals(listOf("MP4", "HLS+movil", "ORIGINAL", "HLS", "HLS+ts"), CastPlan.learned(q, null, setOf("HLS", "HLS+ts")).map { it.key })
         assertEquals(q, CastPlan.learned(q, null, emptySet()))
     }
 }

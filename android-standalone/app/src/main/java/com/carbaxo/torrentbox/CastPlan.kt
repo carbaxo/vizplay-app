@@ -35,10 +35,12 @@ object CastPlan {
         /** Lista HLS que aún crece mientras Real-Debrid convierte. */
         val grows: Boolean = false,
         /** Ya se ha mirado con [HlsProbe]. */
-        val checked: Boolean = false
+        val checked: Boolean = false,
+        /** Diciéndole a la tele qué trozos son, en vez de dejar que lo adivine. */
+        val hint: Boolean = false
     ) {
         /** Para recordar qué versión le va bien a cada tele. */
-        val key: String get() = kind.name + if (viaPhone) "+movil" else ""
+        val key: String get() = kind.name + (if (hint) "+ts" else "") + if (viaPhone) "+movil" else ""
         /** Va convertida a AAC: suena seguro. */
         val converted: Boolean get() = kind != Kind.ORIGINAL
         /** Se puede empezar por la mitad. Las conversiones en MP4/WebM son al vuelo. */
@@ -48,7 +50,7 @@ object CastPlan {
             Kind.HLS -> "versión para la tele"
             Kind.MP4 -> "versión MP4"
             Kind.WEBM -> "versión WebM"
-        } + (if (viaPhone) " a través del móvil" else "") + if (fromStart) " desde el principio" else ""
+        } + (if (hint) " (segundo modo)" else "") + (if (viaPhone) " a través del móvil" else "") + if (fromStart) " desde el principio" else ""
     }
 
     data class Plan(
@@ -91,10 +93,11 @@ object CastPlan {
         // El original que no pinta bien va el último de todos
         val best = options.firstOrNull()?.kind == Kind.ORIGINAL
         val (raw, conv) = options.partition { it.kind == Kind.ORIGINAL }
-        val main = if (best) options.take(1) + conv else conv
-        val phone = main.filter { it.kind == Kind.HLS || it.kind == Kind.ORIGINAL }.map { it.copy(viaPhone = true) }
+        val main = (if (best) options.take(1) else emptyList()) +
+            conv.flatMap { if (it.kind == Kind.HLS) listOf(it, it.copy(hint = true)) else listOf(it) }
+        val phone = main.filter { !it.hint && (it.kind == Kind.HLS || it.kind == Kind.ORIGINAL) }.map { it.copy(viaPhone = true) }
         val rest = if (best) raw.drop(1) else raw
-        return if (vpn) main.flatMap { o -> listOf(o) + phone.filter { it.url == o.url } } + rest else main + phone + rest
+        return if (vpn) main.flatMap { o -> listOf(o) + phone.filter { it.url == o.url && !o.hint } } + rest else main + phone + rest
     }
 
     /**

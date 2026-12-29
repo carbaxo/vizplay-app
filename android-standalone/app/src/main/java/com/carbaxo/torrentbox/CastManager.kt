@@ -261,7 +261,7 @@ object CastManager {
         // Por unos segundos no merece la pena buscar el punto: se tarda más que en verlos
         startMs = ctx.resumeMs.takeIf { it > 60_000 } ?: 0L
         lastPosMs = startMs
-        failedKeys.clear(); learnt = false; subTold = false
+        failedKeys.clear(); learnt = false; stalled = false; subTold = false
         audios = emptyList(); subs = emptyList(); audio = ""; sub = ""; castingUrl = ""
         duration = 0.0
         warning = ""; planWarning = ""; failed = false
@@ -318,16 +318,23 @@ object CastManager {
     /** Versiones que no han arrancado en este envío. */
     private val failedKeys = LinkedHashSet<String>()
     private var learnt = false
+    private var stalled = false
 
     private fun tv() = runCatching { castContext?.sessionManager?.currentCastSession?.castDevice?.deviceId }.getOrNull().orEmpty()
     private fun titleKey() = "v|${tv()}|${playCtx.type}|${playCtx.tmdbId}|${playCtx.season}|${playCtx.episode}|$sig"
     private fun sigKey(k: String, key: String) = "$k|${tv()}|$sig|$key"
 
+    /** La tele conectada ya ha rechazado conversiones: mejor un enlace que entienda tal cual. */
+    val pickyTv: Boolean get() = connected && runCatching {
+        val old = System.currentTimeMillis() - 14 * 24 * 3600_000L
+        memory!!.all.any { (k, v) -> k.startsWith("mal|${tv()}|") && k.endsWith("|HLS") && v is Long && v > old }
+    }.getOrDefault(false)
+
     /** Lo que ha fallado con vídeos así y no ha ido nunca. Caduca: pudo ser un mal día. */
     private fun badKinds(): Set<String> {
         val m = memory ?: return emptySet()
         val old = System.currentTimeMillis() - 14 * 24 * 3600_000L
-        return CastPlan.Kind.values().flatMap { listOf(it.name, "${it.name}+movil") }
+        return CastPlan.Kind.values().flatMap { listOf(it.name, "${it.name}+ts", "${it.name}+movil") }
             .filter { m.getLong(sigKey("mal", it), 0L) > old }.toSet()
     }
 
@@ -380,7 +387,7 @@ object CastManager {
                     viaPhone = o.viaPhone || r.state == HlsProbe.State.NO_CORS
                 )
                 val again = if (from > 0 && r.seekable) listOf(good.copy(fromStart = true)) else emptyList()
-                val rest = options.drop(i + 1).map {
+                val rest = options.drop(i + 1).filterNot { it.hint && it.url == o.url && (r.fmp4 || good.viaPhone) }.map {
                     if (it.url == o.url) it.copy(fmp4 = r.fmp4, fromStart = !r.seekable, grows = r.grows, checked = true) else it
                 }
                 options = (options.take(i) + good + again + rest).distinct()
@@ -418,6 +425,10 @@ object CastManager {
             .setMetadata(meta)
             .apply {
                 if (duration > 0) setStreamDuration((duration * 1000).toLong())
+                if (o.hint) {
+                    setHlsSegmentFormat(HlsSegmentFormat.TS)
+                    setHlsVideoSegmentFormat(HlsVideoSegmentFormat.MPEG2_TS)
+                }
                 if (o.fmp4) {
                     setHlsSegmentFormat(HlsSegmentFormat.FMP4)
                     setHlsVideoSegmentFormat(HlsVideoSegmentFormat.FMP4)
@@ -540,7 +551,10 @@ object CastManager {
     private fun advance() {
         cancelWatchdog()
         // Atascarse a mitad no cuenta: puede ir bien desde el principio
-        current?.let { if (startMs == 0L || !it.seekable) failedKeys.add(it.key) }
+        current?.let { if ((startMs == 0L || !it.seekable) && (it.checked || it.kind != CastPlan.Kind.HLS)) failedKeys.add(it.key) }
+        // El segundo modo es por si la ha rechazado; si se ha atascado, daría igual
+        if (stalled) current?.let { c -> options = options.filterIndexed { n, x -> n <= idx || !(x.hint && x.url == c.url) } }
+        stalled = false
         if (idx + 1 < options.size) load(idx + 1)
         else {
             gen++
@@ -569,7 +583,7 @@ object CastManager {
             override fun run() {
                 if (g != gen) return
                 val stuck = waitingSince > 0 && System.currentTimeMillis() - waitingSince > (if (started) 30_000L else limit)
-                if (stuck) { note("la tele se ha quedado cargando"); broken() } else mainH.postDelayed(this, 1000)
+                if (stuck) { note("la tele se ha quedado cargando"); stalled = !started; broken() } else mainH.postDelayed(this, 1000)
             }
         }.also { mainH.postDelayed(it, 1000) }
     }
