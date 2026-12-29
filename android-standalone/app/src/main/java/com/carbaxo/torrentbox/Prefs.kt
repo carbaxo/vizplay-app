@@ -75,6 +75,15 @@ object Prefs {
         Iptv.load()
     }
 
+    /** Fuente externa de TV elegida por adultos; nunca se consulta automáticamente. */
+    var liveCatalogUrl by mutableStateOf("")
+        private set
+
+    fun saveLiveCatalogUrl(u: String) {
+        liveCatalogUrl = u.trim()
+        sp().edit().putString("liveCatalogUrl", liveCatalogUrl).apply()
+    }
+
     /** Mientras se ve un canal de Ace Stream, compartirlo con los demás (AceStream). */
     var aceShare by mutableStateOf(false)
         private set
@@ -153,6 +162,7 @@ object Prefs {
         downloadOverMobile = sp.getBoolean("dlOverMobile", true)
         downloadTree = sp.getString("dlTree", "") ?: ""
         iptvUrl = sp.getString("iptvUrl", "") ?: ""
+        liveCatalogUrl = sp.getString("liveCatalogUrl", "") ?: ""
         playerMode = sp.getString("playerMode", PLAYER_APP) ?: PLAYER_APP
         castWithVlc = sp.getBoolean("castWithVlc", false)
         aceShare = sp.getBoolean("aceShare", false)
