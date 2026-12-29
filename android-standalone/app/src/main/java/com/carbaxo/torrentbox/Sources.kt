@@ -85,7 +85,7 @@ object Sources {
      */
     fun rank(
         list: List<Search.Result>, order: List<String>, cached: Set<String>, last: Last?,
-        speed: Double? = null, minutes: Int = 0
+        speed: Double? = null, minutes: Int = 0, tv: Boolean = false
     ): List<Search.Result> {
         fun score(r: Search.Result): Int {
             var n = 0
@@ -114,6 +114,7 @@ object Sources {
             if (need <= 12) n += 10
             if (speed != null && need * 3 <= speed) n += 15
             if (r.pack) n -= 40
+            if (tv) n += CastPlan.nameScore(r.name)
             n += when { r.seeders >= 50 -> 30; r.seeders >= 10 -> 20; r.seeders > 0 -> 10; else -> 0 }
             return n
         }
@@ -245,7 +246,7 @@ object Sources {
                                 if (spare == null || need < spare!!.first) spare = Triple(need, out.url, r)
                                 val lighter = rank(
                                     list.drop(i + 1).filter { it.lang == r.lang && !cam(it) && SpeedRules.need(it, mins) < need },
-                                    Prefs.languageOrder, RealDebrid.cachedHashes, null, s.mbps, mins
+                                    Prefs.languageOrder, RealDebrid.cachedHashes, null, s.mbps, mins, CastManager.connected
                                 )
                                 onStatus("Tu internet va a ${SpeedRules.text(s.mbps)}. Buscando una versión más ligera…")
                                 attempt(lighter, 0, null)
@@ -261,7 +262,7 @@ object Sources {
         fun go(list: List<Search.Result>, errs: List<String>) {
             // No se cuela un enlace en un idioma que no se ha pedido mientras haya otro
             val speed = Speed.current(if (measure) 30 * 60_000L else 6 * 3600_000L)?.mbps
-            val ranked = rank(list, Prefs.languageOrder, RealDebrid.cachedHashes, last(titleId), speed, mins)
+            val ranked = rank(list, Prefs.languageOrder, RealDebrid.cachedHashes, last(titleId), speed, mins, tv = CastManager.connected)
             val mine = ranked.filter { it.lang == null || it.lang == "multi" || it.lang in Prefs.languageOrder }
             attempt(mine.ifEmpty { ranked }, 0, errs.firstOrNull() ?: if (list.isEmpty()) "No se han encontrado enlaces." else null)
         }

@@ -47,11 +47,29 @@ class HlsProbeTest {
     }
 
     @Test fun `si el trozo de la mitad no llega, solo desde el principio`() {
+        HlsProbe.retryMs = 10
         val r = probe(455.0) { if (it == "/in/s45.ts") null else full(it) }
         assertEquals(HlsProbe.State.OK, r.state); assertFalse(r.seekable)
     }
 
-    @Test fun `una lista sin final no deja empezar por la mitad`() = assertFalse(probe(455.0) { full(it, list) }.seekable)
+    @Test fun `una lista sin final no deja empezar por la mitad, pero se espera`() {
+        val r = probe(455.0) { full(it, list) }
+        assertFalse(r.seekable); assertTrue(r.grows)
+    }
+
+    @Test fun `si el trozo tarda un poco en estar, se insiste`() {
+        HlsProbe.retryMs = 10
+        var asked = 0
+        assertTrue(probe(455.0) { if (it == "/in/s45.ts" && asked++ < 2) null else full(it) }.seekable)
+    }
+
+    @Test fun `el nombre dice si la tele podra con el`() {
+        assertTrue(CastPlan.nameScore("Peli.2014.1080p.WEB-DL.AAC2.0.H.264.mkv") > 0)
+        assertTrue(CastPlan.nameScore("Peli 1080p x265 AAC") < 0)
+        assertTrue(CastPlan.nameScore("Peli.BluRay.1080p.DTS-HD.x264") < 0)
+        assertTrue(CastPlan.nameScore("Peli.1080p.DDP5.1.H264") < 0)
+        assertEquals(0, CastPlan.nameScore("Isaac y los addictos 1080p"))
+    }
 
     @Test fun `si no llega ningun trozo, no vale`() =
         assertEquals(HlsProbe.State.BAD, probe(0.0) { if (it.endsWith(".ts")) null else full(it) }.state)

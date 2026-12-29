@@ -31,7 +31,9 @@ object CastPlan {
         /** La tele la coge a través del móvil ([CastProxy]), no directamente de [url]. */
         val viaPhone: Boolean = false,
         /** HLS con trozos MP4 en vez de TS. */
-        val fmp4: Boolean = false
+        val fmp4: Boolean = false,
+        /** Lista HLS que aún crece mientras Real-Debrid convierte. */
+        val grows: Boolean = false
     ) {
         /** Va convertida a AAC: suena seguro. */
         val converted: Boolean get() = kind != Kind.ORIGINAL
@@ -102,6 +104,21 @@ object CastPlan {
         for (code in order) for (iso in ISO[code].orEmpty())
             audio.firstOrNull { it.lang == iso || it.id.lowercase().trimEnd { c -> c.isDigit() } == iso }?.let { return it }
         return null
+    }
+
+    /**
+     * Lo que dice el nombre de si la tele podrá con el archivo tal cual. Así se puede
+     * retomar y adelantar sin esperas; una conversión hay que verla según sale.
+     */
+    fun nameScore(name: String): Int {
+        val n = name.lowercase()
+        fun has(re: String) = Regex("(^|[^a-z0-9])($re)([^a-z0-9]|$)").containsMatchIn(n)
+        return when {
+            has("x265|h ?265|h\\.265|hevc|xvid|divx|av1") -> -30
+            has("aac([ .]?[257]\\.[01])?") -> 60
+            has("ac3|e-?ac-?3|ddp?(\\+|p)?([ .]?[257]\\.[01])?|dts(-hd)?|truehd|atmos") -> -15
+            else -> 0
+        }
     }
 
     fun mimeFor(url: String): String {

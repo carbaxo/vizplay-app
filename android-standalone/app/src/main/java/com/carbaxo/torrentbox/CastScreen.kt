@@ -48,7 +48,7 @@ fun CastScreen(onClose: () -> Unit) {
     if (change) ChangeLink(CastManager.playCtx, (dur / 60_000).toInt(), onClose = { change = false }) { url, c ->
         change = false
         // Por donde iba; si no llegó a arrancar, por donde tenía que empezar
-        CastManager.castUrl(url, c.copy(resumeMs = if (pos > 5000) pos else c.resumeMs))
+        CastManager.castUrl(url, c.copy(resumeMs = if (CastManager.resumeMs > 0) CastManager.resumeMs else if (pos > 5000) pos else c.resumeMs))
     }
 
     fun seek(ms: Long) = CastManager.seek(ms)
@@ -80,11 +80,13 @@ fun CastScreen(onClose: () -> Unit) {
             }
         }
         if (CastManager.failed) Button(onClick = { CastManager.retry() }, shape = NfShape) { Text("Reintentar") }
-        // Lo que ha ido pasando, para poder decir qué falla en cada tele
-        var more by remember { mutableStateOf(false) }
-        if (CastManager.status.isNotBlank() && CastManager.details.isNotBlank()) {
-            TextButton(onClick = { more = !more }) { Text(if (more) "Ocultar detalles" else "Ver detalles", color = Muted) }
-            if (more) SelectionContainer { Text(CastManager.details, color = Muted, style = MaterialTheme.typography.labelSmall) }
+        // Ha empezado desde el principio y se iba por la mitad
+        val back = clock(CastManager.resumeMs)
+        when (CastManager.jump) {
+            CastManager.Jump.READY -> Button(onClick = { CastManager.jumpToResume() }, shape = NfShape) { Text("Seguir por $back") }
+            CastManager.Jump.WAITING -> Text("Ibas por $back. Seguirá ahí en cuanto se pueda.", color = Muted, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+            CastManager.Jump.NO -> Text("Ibas por $back. Para seguir ahí, prueba «Cambiar enlace».", color = Muted, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+            CastManager.Jump.NONE -> {}
         }
         if (CastManager.warning.isNotBlank()) Text(CastManager.warning, color = WarnAmber, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
 
@@ -121,6 +123,12 @@ fun CastScreen(onClose: () -> Unit) {
             if (CastManager.playCtx.tmdbId > 0) OutlinedButton(onClick = { change = true }, shape = NfShape) { Text("Cambiar enlace") }
             OutlinedButton(onClick = { CastManager.stop(); onClose() }, shape = NfShape) { Text("Parar") }
             OutlinedButton(onClick = { CastManager.disconnect(); onClose() }, shape = NfShape) { Text("Desconectar") }
+        }
+        // Lo que ha ido pasando, para poder decir qué falla en cada tele
+        var more by remember { mutableStateOf(false) }
+        if (CastManager.title.isNotBlank() && CastManager.details.isNotBlank()) {
+            TextButton(onClick = { more = !more }) { Text(if (more) "Ocultar detalles" else "Ver detalles", color = Muted) }
+            if (more) SelectionContainer { Text(CastManager.details, color = Muted, style = MaterialTheme.typography.labelSmall) }
         }
     }
 }

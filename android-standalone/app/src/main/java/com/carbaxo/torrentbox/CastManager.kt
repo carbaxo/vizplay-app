@@ -158,7 +158,7 @@ object CastManager {
         cancelWatchdog(); cancelNext()
         gen++
         connected = false; connecting = false; deviceName = null
-        status = ""; warning = ""; title = ""; failed = false
+        status = ""; warning = ""; title = ""; failed = false; endJump()
         options = emptyList(); current = null; started = false
         CastProxy.stop()
         onSessionChanged?.invoke(false)
@@ -200,6 +200,53 @@ object CastManager {
         plan(url, gen)
     }
 
+    // ------------------------------------------------------------------
+    // Puesta desde el principio cuando se iba por la mitad
+    // ------------------------------------------------------------------
+
+    enum class Jump { NONE, WAITING, READY, NO }
+
+    /** Si se puede saltar ya a [resumeMs]. */
+    var jump by mutableStateOf(Jump.NONE); private set
+    /** Por dónde se iba, si la tele ha tenido que empezar desde el principio. */
+    var resumeMs by mutableStateOf(0L); private set
+    private var jumpedAt = 0L
+    /** Ya se ha probado a saltar y la tele se ha atascado. */
+    private var noJump = false
+
+    fun jumpToResume() {
+        if (resumeMs <= 0) return
+        note("salto a donde ibas")
+        jumpedAt = System.currentTimeMillis()
+        seek(resumeMs)
+    }
+
+    /** Ya no hace falta: se ha llegado, o se ha elegido otro punto a mano. */
+    private fun endJump() { resumeMs = 0L; jump = Jump.NONE; jumpedAt = 0L }
+
+    /**
+     * Mira cada poco si la conversión ya llega a donde se iba. Si está enseguida, salta
+     * sola; más tarde no, que ya se estará viendo: sale un botón.
+     */
+    private fun follow(g: Int, o: CastPlan.Option) {
+        val sec = resumeMs / 1000.0
+        kotlin.concurrent.thread(isDaemon = true) {
+            Thread.sleep(4000)
+            var tries = 0
+            while (g == gen && jump == Jump.WAITING && tries++ < 180) {
+                if (HlsProbe.reaches(o.url, sec)) {
+                    mainH.post {
+                        if (g != gen || jump != Jump.WAITING) return@post
+                        jump = Jump.READY
+                        if (System.currentTimeMillis() - playingSince < 45_000) jumpToResume()
+                    }
+                    return@thread
+                }
+                Thread.sleep(20_000)
+            }
+        }
+    }
+
     /** Vuelve a intentarlo desde el principio. */
     fun retry() { source?.invoke() }
 
@@ -215,7 +262,7 @@ object CastManager {
         duration = 0.0
         warning = ""; planWarning = ""; failed = false
         options = emptyList(); idx = 0; current = null
-        started = false; recoveries = 0
+        started = false; recoveries = 0; noJump = false; endJump()
         status = "Enviando a la tele…"
         sentAt = System.currentTimeMillis()
         details = "VizPlay ${BuildConfig.VERSION_NAME} · ${deviceName ?: "tele"}" + (if (vpn()) " · VPN puesta" else "") +
@@ -229,7 +276,7 @@ object CastManager {
         gen++
         runCatching { client?.stop() }
         options = emptyList(); current = null; started = false; failed = false
-        status = ""; warning = ""; title = ""; poster = null
+        status = ""; warning = ""; title = ""; poster = null; endJump()
         CastProxy.stop()
     }
 
@@ -258,7 +305,7 @@ object CastManager {
                 val r = HlsProbe.check(o.url, from / 1000.0)
                 note("${o.label}: ${r.note}" + (if (r.state == HlsProbe.State.NO_CORS) ", sin permiso para la tele" else "") + if (r.fmp4) ", MP4" else "")
                 if (r.state == HlsProbe.State.BAD) return@flatMapIndexed emptyList()
-                val good = o.copy(fmp4 = r.fmp4, fromStart = !r.seekable)
+                val good = o.copy(fmp4 = r.fmp4, fromStart = !r.seekable, grows = r.grows)
                 val l = if (r.state == HlsProbe.State.OK) CastPlan.withBackups(good, from > 0, true)
                 else CastPlan.withBackups(good.copy(viaPhone = true), from > 0, false)
                 hls = true
@@ -311,10 +358,18 @@ object CastManager {
         // cargando para siempre.
         val from = if (o.seekable) startMs else 0L
         warning = when {
-            startMs > 60_000 && from == 0L -> "Esta versión solo se puede ver desde el principio."
             o.viaPhone -> "El vídeo pasa por el móvil: deja VizPlay abierta y no salgas de la wifi."
             else -> planWarning
         }
+        if (startMs > 60_000 && from == 0L) {
+            resumeMs = startMs
+            jump = when {
+                noJump || o.kind != CastPlan.Kind.HLS -> Jump.NO
+                o.grows -> Jump.WAITING
+                else -> Jump.READY
+            }
+        } else endJump()
+        jumpedAt = 0L
         note("envío: ${o.label}")
         val req = MediaLoadRequestData.Builder().setMediaInfo(info).setAutoplay(true).setCurrentTime(from).build()
         c.load(req).setResultCallback { r ->
@@ -335,6 +390,7 @@ object CastManager {
 
     private val progress = RemoteMediaClient.ProgressListener { pos, _ ->
         // Puesta desde el principio, no se pierde por dónde ibas hasta volver a pasarlo
+        if (started && resumeMs > 0 && pos >= resumeMs - 5000) endJump()
         if (started && pos > 0 && (current?.seekable == true || pos > startMs)) {
             lastPosMs = pos
             if (System.currentTimeMillis() - savedAt > 10_000) savePosition()
@@ -356,6 +412,7 @@ object CastManager {
                         started = true; failed = false
                         playingSince = System.currentTimeMillis()
                         note("en marcha")
+                        if (jump == Jump.WAITING) current?.let { follow(gen, it) }
                     }
                     status = ""
                 }
@@ -379,6 +436,12 @@ object CastManager {
 
     /** La tele ha rechazado el vídeo, o se ha cortado a mitad. */
     private fun broken() {
+        // Se ha atascado al saltar: otra vez desde el principio, sin volver a saltar
+        if (started && jumpedAt > 0 && System.currentTimeMillis() - jumpedAt < 60_000) {
+            note("no ha podido saltar")
+            noJump = true
+            return load(idx)
+        }
         // Un parpadeo y parado no es haber arrancado
         if (!started || System.currentTimeMillis() - playingSince < 15_000) return advance()
         // Iba bien y se ha cortado: se pone otra vez por donde iba, con la misma
