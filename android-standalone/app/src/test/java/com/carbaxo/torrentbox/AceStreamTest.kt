@@ -3,7 +3,12 @@ package com.carbaxo.torrentbox
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class AceStreamTest {
 
     private val id = "0123456789abcdef0123456789abcdef01234567"

@@ -122,13 +122,15 @@ object AceStream {
         // entrada, el `cat` acaba y el motor se para. Sin esto seguiría gastando batería.
         val script = "\"$0\" serve </dev/null & p=\$!; cat >/dev/null; kill \$p; wait \$p"
         val pb = ProcessBuilder("/system/bin/sh", "-c", script, binary(ctx).path)
-            .directory(data).redirectErrorStream(true)
+            .directory(ctx.noBackupFilesDir).redirectErrorStream(true)
         pb.environment().putAll(
             mapOf(
                 "HOME" to data.path, "TMPDIR" to cache.path,
                 // Solo para esta app: nadie más de la red puede usarlo
                 "OUTPACE_BIND" to "127.0.0.1:$port", "OUTPACE_RTMP_BIND" to "127.0.0.1:0",
-                "OUTPACE_DATA_DIR" to data.path, "OUTPACE_CACHE_DIR" to cache.path,
+                // Carpeta relativa a propósito: con la ruta entera, el motor intenta abrir también
+                // las de encima, que son de Android, y no consigue guardar nada
+                "OUTPACE_DATA_DIR" to data.name, "OUTPACE_CACHE_DIR" to cache.path,
                 "OUTPACE_ACE_COMPAT" to "0",
                 // Compartir es opcional, y nunca abre puertos en el aparato
                 "OUTPACE_ENABLE_INBOUND" to "0", "OUTPACE_ENABLE_SEEDING" to if (Prefs.aceShare) "1" else "0",
