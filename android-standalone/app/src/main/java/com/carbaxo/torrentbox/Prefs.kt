@@ -75,6 +75,15 @@ object Prefs {
         Iptv.load()
     }
 
+    /** Mientras se ve un canal de Ace Stream, compartirlo con los demás (AceStream). */
+    var aceShare by mutableStateOf(false)
+        private set
+
+    fun saveAceShare(on: Boolean) {
+        aceShare = on
+        sp().edit().putBoolean("aceShare", on).apply()
+    }
+
     fun saveDownloadTree(uri: String) {
         downloadTree = uri.trim()
         sp().edit().putString("dlTree", downloadTree).apply()
@@ -146,6 +155,7 @@ object Prefs {
         iptvUrl = sp.getString("iptvUrl", "") ?: ""
         playerMode = sp.getString("playerMode", PLAYER_APP) ?: PLAYER_APP
         castWithVlc = sp.getBoolean("castWithVlc", false)
+        aceShare = sp.getBoolean("aceShare", false)
     }
 
     fun savePeerflixUrl(u: String) {

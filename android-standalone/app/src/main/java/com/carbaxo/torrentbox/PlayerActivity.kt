@@ -82,6 +82,11 @@ class PlayerActivity : AppCompatActivity() {
 
     private var retries = 0
 
+    /** Un canal de Ace Stream: [url] es su `acestream://`, y el vídeo lo da el motor. */
+    private val ace get() = AceStream.isAce(url)
+    private var usesAce = false
+    private var cancelAce: () -> Unit = {}
+
     /** Abierta la lista para cambiar de enlace. */
     private var changing by mutableStateOf(false)
     private var resumeAfter = false
@@ -101,6 +106,7 @@ class PlayerActivity : AppCompatActivity() {
         // Siempre una URL directa: streaming de Real-Debrid o un fichero descargado
         url = intent.getStringExtra("url").orEmpty()
         if (url.isBlank()) { finish(); return }
+        if (ace) { usesAce = true; AceStream.acquire() }
         c = PlayCtx(
             tmdbId = intent.getIntExtra("tmdbId", -1),
             type = intent.getStringExtra("type") ?: "movie",
@@ -197,9 +203,9 @@ class PlayerActivity : AppCompatActivity() {
         fun add(v: View) = topBar.addView(v, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
         if (c.type == "series" && c.episode > 0) add(button("Siguiente capítulo") { goNext() })
         if (c.tmdbId > 0 && RealDebrid.configured) add(button("Cambiar enlace") { openLinks() })
-        if (!Tv.isTv) add(button("Subtítulo de archivo") { runCatching { pickSubtitle.launch(arrayOf("*/*")) } })
-        if (ExternalPlayer.vlcInstalled(this)) add(button("VLC") { openInVlc() })
-        if (!Tv.isTv) runCatching {
+        if (!Tv.isTv && !ace) add(button("Subtítulo de archivo") { runCatching { pickSubtitle.launch(arrayOf("*/*")) } })
+        if (!ace && ExternalPlayer.vlcInstalled(this)) add(button("VLC") { openInVlc() })
+        if (!Tv.isTv && !ace) runCatching {
             val themed = androidx.appcompat.view.ContextThemeWrapper(this, R.style.Theme_TorrentBox_CastButton)
             val castBtn = androidx.mediarouter.app.MediaRouteButton(themed)
             CastButtonFactory.setUpMediaRouteButton(applicationContext, castBtn)
@@ -311,9 +317,34 @@ class PlayerActivity : AppCompatActivity() {
     private fun play(u: String, fromMs: Long) {
         val p = player ?: return
         url = u
-        p.setMediaItem(MediaItem.fromUri(u), fromMs.coerceAtLeast(0L))
+        cancelAce()
+        if (ace) {
+            p.stop()
+            cancelAce = AceStream.open(this, u, onStatus = { showToast(it, 100_000) }) { real, err ->
+                toast.visibility = View.GONE
+                if (real != null) start(real, 0L) else aceFailed(err.orEmpty())
+            }
+            return
+        }
+        start(u, fromMs)
+    }
+
+    private fun start(u: String, fromMs: Long) {
+        val p = player ?: return
+        // Un directo tiene que empezar por el final de lo emitido, no por el principio
+        if (fromMs > 0) p.setMediaItem(MediaItem.fromUri(u), fromMs) else p.setMediaItem(MediaItem.fromUri(u))
         p.prepare()
         p.playWhenReady = true
+    }
+
+    private fun aceFailed(why: String) {
+        if (isFinishing) return
+        AlertDialog.Builder(this)
+            .setTitle("No se puede ver el canal")
+            .setMessage(why)
+            .setPositiveButton("Reintentar") { _, _ -> retries = 0; play(url, 0L) }
+            .setNegativeButton("Volver") { _, _ -> finish() }
+            .show()
     }
 
     private fun openLinks() {
@@ -349,7 +380,16 @@ class PlayerActivity : AppCompatActivity() {
      */
     private fun failed(e: PlaybackException) {
         val p = player ?: return
+        // Tras una pausa larga, lo que se veía de un directo ya no existe: se sigue en vivo
+        if (e.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+            p.seekToDefaultPosition(); p.prepare()
+            return
+        }
         val network = e.errorCode in 2000..2999
+        if (ace && network) {
+            if (retries++ < 3) play(url, 0L) else aceFailed("El canal se ha cortado.")
+            return
+        }
         if (network && retries < 4) {
             retries++
             showToast("Se ha cortado la conexión. Volviendo…", 3000)
@@ -372,15 +412,16 @@ class PlayerActivity : AppCompatActivity() {
             .setTitle("No se puede reproducir")
             .setMessage(
                 if (network) "Se ha perdido la conexión con el vídeo."
+                else if (ace) "Este aparato no puede con el formato de este canal."
                 else "Este aparato no puede con el formato de este vídeo. Prueba otro enlace" +
-                    if (ExternalPlayer.vlcInstalled(this)) " o ábrelo con VLC." else "."
+                    if (!ace && ExternalPlayer.vlcInstalled(this)) " o ábrelo con VLC." else "."
             )
             .apply {
                 if (c.tmdbId > 0 && RealDebrid.configured) setPositiveButton("Cambiar enlace") { _, _ -> openLinks(); resumeAfter = false }
                 else setPositiveButton("Reintentar") { _, _ -> retries = 0; p.prepare(); p.playWhenReady = true }
             }
             .setNegativeButton("Volver") { _, _ -> finish() }
-            .apply { if (ExternalPlayer.vlcInstalled(this@PlayerActivity)) setNeutralButton("Abrir con VLC") { _, _ -> openInVlc() } }
+            .apply { if (!ace && ExternalPlayer.vlcInstalled(this@PlayerActivity)) setNeutralButton("Abrir con VLC") { _, _ -> openInVlc() } }
             .show()
     }
 
@@ -403,6 +444,7 @@ class PlayerActivity : AppCompatActivity() {
 
     /** Pasa a la tele lo que se está viendo; el móvil se queda de mando. */
     private fun toTv() {
+        if (ace) { showToast("Para verlo en la tele, abre el canal en la VizPlay de la tele.", 6000); return }
         val pos = player?.currentPosition ?: c.resumeMs
         saveProgress()
         CastManager.castUrl(url, c.copy(resumeMs = pos))
@@ -644,6 +686,8 @@ class PlayerActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         cancelNext()
+        cancelAce()
+        if (usesAce) AceStream.release()
         mainH.removeCallbacksAndMessages(null)
         CastManager.onSessionChanged = null
         player?.release()

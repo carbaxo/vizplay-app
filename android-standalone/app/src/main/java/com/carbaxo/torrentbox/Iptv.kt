@@ -39,7 +39,9 @@ object Iptv {
          * heurística tiene sentido para los canales integrados o para una lista
          * pública enorme, no para lo que ha elegido a mano.
          */
-        val imported: Boolean = false
+        val imported: Boolean = false,
+        /** Añadido desde un perfil de adultos: no sale nunca en el infantil. */
+        val adult: Boolean = false
     ) {
         /** Nombre limpio: las listas M3U arrastran anotaciones entre corchetes. */
         val clean: String
@@ -66,21 +68,38 @@ object Iptv {
     }
 
     /**
-     * Canales integrados: los de **RTVE**, la televisión pública española.
+     * Canales integrados: solo los que **la propia cadena** emite gratis y en abierto por
+     * internet (RTVE, las autonómicas y alguna más).
      *
      * Se eligen a mano y no se coge una lista pública entera a propósito: esas
      * listas mezclan emisiones oficiales de televisiones públicas con
-     * retransmisiones NO autorizadas de canales de pago, y no quiero meter eso de
-     * serie en una app con perfil infantil.
+     * retransmisiones NO autorizadas de canales de pago.
      *
-     * Solo se ven desde España (RTVE bloquea por país), que es donde se usa.
+     * Las direcciones salen de TDTChannels. `scripts/canales.py` mira cuáles abren; los de
+     * RTVE y alguno más solo lo hacen desde España.
      */
     private val BUILT_IN = listOf(
         Channel("Clan", "https://ztnr.rtve.es/ztnr/5466990.m3u8", group = "Infantil"),
         Channel("La 1", "https://ztnr.rtve.es/ztnr/1688877.m3u8", group = "Generalista"),
         Channel("La 2", "https://ztnr.rtve.es/ztnr/1688885.m3u8", group = "Generalista"),
+        Channel("TRECE", "https://play.cdn.enetres.net/091DB7AFBD77442B9BA2F141DCC182F5021/021/playlist.m3u8", group = "Generalista"),
         Channel("Teledeporte", "https://ztnr.rtve.es/ztnr/1712295.m3u8", group = "Deportes"),
-        Channel("Canal 24h", "https://ztnr.rtve.es/ztnr/1694255.m3u8", group = "Noticias")
+        Channel("Real Madrid TV", "https://rmtv.akamaized.net/hls/live/2043153/rmtv-es-web/master.m3u8", group = "Deportes"),
+        Channel("Esport3", "https://directes-tv-es.3catdirectes.cat/live-origin/esport3-hls/master.m3u8", group = "Deportes"),
+        Channel("Canal 24h", "https://ztnr.rtve.es/ztnr/1694255.m3u8", group = "Noticias"),
+        Channel("3CatInfo", "https://directes-tv-es.3catdirectes.cat/live-content/canal324-hls/master.m3u8", group = "Noticias"),
+        Channel("Canal Sur Más Noticias", "https://rtva-channel42.flumotion.cloud/playlist.m3u8", group = "Noticias"),
+        Channel("Somos Cine", "https://ztnr.rtve.es/ztnr/6909845.m3u8", group = "Cine y series"),
+        Channel("Cuéntame", "https://ztnr.rtve.es/ztnr/6909843.m3u8", group = "Cine y series"),
+        Channel("Conciertos Radio 3", "https://ztnr.rtve.es/ztnr/6924117.m3u8", group = "Música"),
+        Channel("Canal Sur", "https://live-24-canalsur.interactvty.pro/9bb0f4edcb8946e79f5017ddca6c02b0/74cdbd1b401a7598ab8f3e9b5652c9909daa60dd4f6f96f28396a3f1cfd926f2.m3u8", group = "Autonómicos"),
+        Channel("Canal Extremadura", "https://d2ymuyhevki1a1.cloudfront.net/wct-ddd2992e-86fc-4611-a491-7f392259e9ba/continuous/9be76611-d2cd-474d-bf19-ef702ba31b02/index.m3u8", group = "Autonómicos"),
+        Channel("ETB 1", "https://cdn1.etbon.eus/etb1/index.m3u8", group = "Autonómicos"),
+        Channel("ETB 2", "https://cdn1.etbon.eus/etb2/index.m3u8", group = "Autonómicos"),
+        Channel("TV Canaria", "https://rtvclive.flumotion.cloud/rtvc1live/smil:channel1PRG.smil/playlist.m3u8", group = "Autonómicos"),
+        Channel("TV3", "https://directes-tv-es.3catdirectes.cat/live-content/tv3-hls/master.m3u8", group = "Autonómicos"),
+        Channel("TVG", "https://crtvg-europa.flumotion.cloud/playlist_dvr.m3u8", group = "Autonómicos"),
+        Channel("TVG 2", "https://crtvg-tvg2.flumotion.cloud/playlist_dvr.m3u8", group = "Autonómicos")
     )
 
     /** Lista M3U que se puede poner de un toque en Ajustes → Canales. */
@@ -144,8 +163,9 @@ object Iptv {
                 if (d.startsWith("#EXTGRP:", true)) group = d.substringAfter(":").trim().ifBlank { group }
                 j++
             }
-            val url = lines.getOrNull(j)?.trim().orEmpty()
-            if (name.isNotBlank() && url.startsWith("http", ignoreCase = true)) {
+            val raw = lines.getOrNull(j)?.trim().orEmpty()
+            val url = AceStream.parse(raw) ?: raw
+            if (name.isNotBlank() && (url.startsWith("http", ignoreCase = true) || AceStream.isAce(url))) {
                 out.add(Channel(name, url, logo, group))
             }
             i = j + 1
@@ -160,12 +180,13 @@ object Iptv {
      * borrase los canales de RTVE, elegir la de una plataforma FAST dejaría al
      * perfil infantil sin Clan, que es justo el canal que más se usa. Los
      * integrados van primero; de un canal repetido se queda el integrado, que es
-     * el oficial de RTVE.
+     * el oficial de la cadena.
      */
     private fun merge(extra: List<Channel>): List<Channel> {
         val out = ArrayList<Channel>(BUILT_IN)
         val seen = BUILT_IN.mapTo(HashSet()) { it.clean.lowercase() }
-        for (c in extra) if (seen.add(c.clean.lowercase())) out.add(c)
+        // Los de Ace Stream repiten nombre a propósito: son enlaces de reserva del mismo canal
+        for (c in extra) if (seen.add(if (AceStream.isAce(c.url)) c.url else c.clean.lowercase())) out.add(c)
         return out
     }
 
@@ -179,11 +200,11 @@ object Iptv {
      * Va a un fichero y no a las preferencias porque una M3U puede pesar megas, y
      * SharedPreferences se carga entero en memoria cada vez que se abre.
      */
-    private fun importedFile(): java.io.File? =
-        appCtx?.let { java.io.File(it.filesDir, "canales_importados.m3u") }
+    private fun importedFile(adult: Boolean): java.io.File? =
+        appCtx?.let { java.io.File(it.filesDir, if (adult) "canales_adultos.m3u" else "canales_importados.m3u") }
 
-    /** ¿Hay una lista importada guardada? */
-    val hasImported: Boolean get() = importedFile()?.let { it.exists() && it.length() > 0 } == true
+    /** ¿Hay una lista importada guardada? La de los adultos va aparte de la infantil. */
+    fun hasImported(adult: Boolean): Boolean = importedFile(adult)?.let { it.exists() && it.length() > 0 } == true
 
     /**
      * Guarda una lista M3U pegada o importada de un fichero, y la deja activa.
@@ -194,24 +215,26 @@ object Iptv {
      *
      * @return cuántos canales se han reconocido, o null si el texto no era una M3U.
      */
-    fun importText(text: String): Int? {
+    fun importText(text: String, adult: Boolean): Int? {
         val ch = parse(text)
         if (ch.isEmpty()) return null
-        val f = importedFile() ?: return null
+        val f = importedFile(adult) ?: return null
         runCatching { f.writeText(text) }.getOrElse { return null }
         load()
         return ch.size
     }
 
     /** Borra la lista importada y vuelve a lo que hubiera. */
-    fun clearImported() {
-        runCatching { importedFile()?.delete() }
+    fun clearImported(adult: Boolean) {
+        runCatching { importedFile(adult)?.delete() }
         load()
     }
 
-    private fun imported(): List<Channel> = runCatching {
-        importedFile()?.takeIf { it.exists() }?.readText()
-            ?.let { parse(it).map { c -> c.copy(imported = true) } }.orEmpty()
+    private fun imported(): List<Channel> = imported(false) + imported(true)
+
+    private fun imported(adult: Boolean): List<Channel> = runCatching {
+        importedFile(adult)?.takeIf { it.exists() }?.readText()
+            ?.let { parse(it).map { c -> c.copy(imported = !adult, adult = adult) } }.orEmpty()
     }.getOrDefault(emptyList())
 
     /** Carga la lista: los canales integrados más la propia del usuario si la hay. */
@@ -223,7 +246,7 @@ object Iptv {
                 val todos = merge(imp)
                 list.clear(); list.addAll(todos)
                 status = if (imp.isEmpty()) ""
-                else "${todos.size} canales (${imp.size} de tu lista importada + RTVE)"
+                else "${todos.size} canales (${imp.size} de tu lista importada + los de serie)"
                 loading = false
             }
             return
@@ -243,13 +266,13 @@ object Iptv {
                         // No se deja al usuario sin nada: quedan RTVE y lo importado
                         val todos = merge(imp)
                         list.clear(); list.addAll(todos)
-                        status = "Esa lista no tenía canales reconocibles; se usan los de RTVE."
+                        status = "Esa lista no tenía canales reconocibles; se usan los de serie."
                     } else {
                         // La importada cuenta igual que la de la URL: se pueden tener las dos
                         val todos = merge(imp + ch)
                         list.clear(); list.addAll(todos)
                         status = "${todos.size} canales (${ch.size} de la URL" +
-                            (if (imp.isNotEmpty()) " + ${imp.size} importados" else "") + " + RTVE)"
+                            (if (imp.isNotEmpty()) " + ${imp.size} importados" else "") + " + los de serie)"
                     }
                 }
             } catch (e: Throwable) {
@@ -257,7 +280,7 @@ object Iptv {
                     loading = false
                     val todos = merge(imp)
                     list.clear(); list.addAll(todos)
-                    status = "No se pudo cargar la lista (${e.message ?: "error de red"}); se usan los de RTVE."
+                    status = "No se pudo cargar la lista (${e.message ?: "error de red"}); se usan los de serie."
                 }
             }
         }

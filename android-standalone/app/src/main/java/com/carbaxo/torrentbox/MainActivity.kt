@@ -94,6 +94,7 @@ class MainActivity : AppCompatActivity() {
         // Chromecast: sesión global, se elige la TV antes de abrir nada
         CastManager.init(this)
         YouTube.init(this)
+        AceStream.init(this)
         Update.cleanup(this)
         Update.check()
         // El token de Real-Debrid guardado en la nube (cuenta) se adopta aquí
@@ -108,7 +109,7 @@ class MainActivity : AppCompatActivity() {
         // Magnets que llegan de fuera: al pulsar uno en el navegador o al
         // compartir un texto con VizPlay. Se usa el listener de androidx en
         // vez de sobrescribir onNewIntent (la app es singleTop).
-        handleIncoming(intent)
+        if (savedInstanceState == null) handleIncoming(intent)
         addOnNewIntentListener { handleIncoming(it) }
 
         setContent {
@@ -152,6 +153,16 @@ class MainActivity : AppCompatActivity() {
             val err = YouTube.add(text, name = "")
             YouTube.status = err
                 ?: "Añadido a «En directo». Puedes ponerle nombre en Ajustes → Canales."
+            return
+        }
+        // Un canal de Ace Stream se guarda en «En directo»; si se ha pulsado, además se abre
+        AceStream.parse(text)?.let { url ->
+            if (Sync.activeProfile?.kids == true) return
+            AceStream.add(url, "")
+            if (i.action == Intent.ACTION_VIEW) {
+                val name = AceStream.list.firstOrNull { it.url == url }?.name.orEmpty()
+                startActivity(playerIntent(PlayCtx(name = name)).putExtra("url", url))
+            }
             return
         }
         MagnetInbox.offer(text)
@@ -283,10 +294,7 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit) {
     // géneros familiares, pero **Buscar sí está**: sin buscador no se puede pedir
     // una serie por su nombre, que es justo lo que se quiere hacer con los niños.
     val kids = Sync.activeProfile?.kids == true
-    // "En directo" es SOLO del perfil infantil: nace para los dibujos y ahí se
-    // queda. En los demás perfiles se busca por título, que es lo que se espera.
-    val visibleTabs = if (kids) Tab.values().toList()
-    else Tab.values().filter { it != Tab.LIVE }
+    val visibleTabs = Tab.values().toList()
     LaunchedEffect(kids) { if (tab !in visibleTabs) tab = Tab.DISCOVER }
 
     // Avisos de episodios nuevos cuando llegan los favoritos de la nube
@@ -731,6 +739,7 @@ fun CastIconButton() {
 @Composable
 fun SettingsScreen() {
     val ctx = LocalContext.current
+    val kids = Sync.activeProfile?.kids == true
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         Sync.onSignInResult(res.data) { _, _ -> }
     }
@@ -1236,11 +1245,13 @@ fun SettingsScreen() {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Canales (TV en directo)", fontWeight = FontWeight.Bold)
                 Text(
-                    "Solo se ven con perfil infantil. De serie van los canales de RTVE, que " +
-                        "son públicos y en abierto: Clan emite dibujos en castellano 24 h y es " +
-                        "la vía más fiable para los niños. Se ven solo desde España.",
+                    "Salen en «En directo». De serie van canales en abierto que las propias " +
+                        "cadenas emiten gratis por internet: RTVE, autonómicas y alguna más. Varios solo " +
+                        "se ven desde España. En el perfil infantil solo " +
+                        "aparecen los de dibujos.",
                     color = Muted, style = MaterialTheme.typography.bodySmall
                 )
+                if (!kids) AceSettings()
                 var m3u by remember { mutableStateOf(Prefs.iptvUrl) }
 
                 // Atajos a las plataformas FAST: es donde está Dragon Ball en
@@ -1357,7 +1368,7 @@ fun SettingsScreen() {
                     }.getOrNull()
                     impMsg = when {
                         txt.isNullOrBlank() -> "No se pudo leer el fichero."
-                        else -> Iptv.importText(txt)
+                        else -> Iptv.importText(txt, adult = !kids)
                             ?.let { "✅ Importados $it canales." }
                             ?: "Ese fichero no parecía una lista M3U."
                     }
@@ -1372,7 +1383,7 @@ fun SettingsScreen() {
                     Button(
                         enabled = pegada.isNotBlank(),
                         onClick = {
-                            impMsg = Iptv.importText(pegada)
+                            impMsg = Iptv.importText(pegada, adult = !kids)
                                 ?.let { pegada = ""; "✅ Importados $it canales." }
                                 ?: "Ese texto no parecía una lista M3U (falta el #EXTINF)."
                         },
@@ -1388,8 +1399,8 @@ fun SettingsScreen() {
                         },
                         shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)
                     ) { Text("Desde un fichero") }
-                    if (Iptv.hasImported) OutlinedButton(
-                        onClick = { Iptv.clearImported(); impMsg = "Lista importada borrada." },
+                    if (Iptv.hasImported(!kids)) OutlinedButton(
+                        onClick = { Iptv.clearImported(!kids); impMsg = "Lista importada borrada." },
                         shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)
                     ) { Text("Borrar la importada") }
                 }
@@ -1399,12 +1410,14 @@ fun SettingsScreen() {
                     style = MaterialTheme.typography.labelSmall
                 )
                 Text(
-                    "Lo importado se guarda en el móvil y se SUMA a lo demás. Aviso sobre las " +
+                    (if (kids) "" else "Lo que importas desde un perfil de adultos no sale en el infantil. Vale " +
+                        "también una lista con canales acestream://. ") +
+                        "Lo importado se guarda en el aparato y se SUMA a lo demás. Aviso sobre las " +
                         "listas que circulan por ahí: muchas apuntan a servidores IPTV privados " +
                         "(una IP con usuario y clave dentro de la URL) que emiten canales de pago " +
                         "SIN autorización, se caen cada pocas semanas y suelen estar en otro " +
                         "idioma — una lista «FR-KIDS» te dará los dibujos en francés, no en " +
-                        "castellano. Por eso la integrada solo trae RTVE.",
+                        "castellano. Por eso de serie solo van canales en abierto.",
                     color = WarnAmber, style = MaterialTheme.typography.labelSmall
                 )
             }
@@ -1516,8 +1529,13 @@ fun LiveScreen(kids: Boolean, onPlay: (Iptv.Channel) -> Unit) {
     // Los de YouTube se suman aquí y no dentro de Iptv.load() para que Compose los
     // repinte al añadir uno: Iptv.list se rellena de forma asíncrona y no se
     // recompondría al cambiar YouTube.list, que es otra lista observable.
-    val all = Iptv.list + YouTube.channels()
-    val shown = if (kids) all.filter { it.kids || it.imported }.ifEmpty { all } else all
+    val all = (if (kids) emptyList() else AceStream.channels()) +
+        (Iptv.list + YouTube.channels()).filter { !kids || !it.adult }
+    var adding by remember { mutableStateOf(false) }
+    var find by rememberSaveable { mutableStateOf("") }
+    val shown = if (kids) all.filter { it.kids || it.imported }.ifEmpty { all }
+    else all.filter { find.isBlank() || "${it.clean} ${it.group.orEmpty()}".contains(find.trim(), ignoreCase = true) }
+    if (adding) AddAceDialog { adding = false }
     val groups = shown.groupBy { it.group?.ifBlank { null } ?: "Canales" }
 
     LazyColumn(
@@ -1539,6 +1557,16 @@ fun LiveScreen(kids: Boolean, onPlay: (Iptv.Channel) -> Unit) {
                 color = Muted, style = MaterialTheme.typography.labelSmall
             )
             Spacer(Modifier.height(8.dp))
+            if (!kids) {
+                Button(
+                    onClick = { adding = true }, shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)
+                ) { Text("Añadir canal") }
+                // Una lista M3U puede traer cientos de canales
+                if (all.size > 30) OutlinedTextField(
+                    value = find, onValueChange = { find = it }, label = { Text("Buscar un canal") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                )
+            }
         }
 
         groups.forEach { (grupo, canales) ->
@@ -1575,11 +1603,87 @@ fun LiveScreen(kids: Boolean, onPlay: (Iptv.Channel) -> Unit) {
         }
         if (shown.isEmpty()) item {
             Text(
-                "No hay canales. Puedes poner tu propia lista M3U en Ajustes → Canales.",
+                if (find.isNotBlank()) "Ningún canal se llama así."
+                else "No hay canales. Puedes poner tu propia lista M3U en Ajustes → Canales.",
                 color = Muted, style = MaterialTheme.typography.bodySmall
             )
         }
     }
+}
+
+/** Un canal suelto de Ace Stream. Las listas enteras van en Ajustes → Canales. */
+@Composable
+private fun AddAceDialog(onClose: () -> Unit) {
+    var link by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onClose, containerColor = Surface2, title = { Text("Añadir canal") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = link, onValueChange = { link = it; error = "" }, label = { Text("Enlace acestream://") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it }, label = { Text("Nombre (opcional)") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
+                if (error.isNotBlank()) Text(error, color = WarnAmber, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "Para una lista M3U entera: Ajustes → Canales.",
+                    color = Muted, style = MaterialTheme.typography.labelSmall
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { AceStream.add(link, name)?.let { error = it } ?: onClose() },
+                shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)
+            ) { Text("Añadir") }
+        },
+        dismissButton = { TextButton(onClick = onClose, modifier = Modifier.tvFocusRing(NfShape)) { Text("Cancelar") } }
+    )
+}
+
+/** Ajustes → Canales: los de Ace Stream añadidos de uno en uno. */
+@Composable
+private fun AceSettings() {
+    var adding by remember { mutableStateOf(false) }
+    if (adding) AddAceDialog { adding = false }
+    HorizontalDivider(color = Surface2)
+    Text("Canales de Ace Stream", style = MaterialTheme.typography.labelLarge)
+    Text(
+        "Se ven dentro de VizPlay, sin instalar nada más. Pueden tardar hasta un minuto en " +
+            "arrancar, y los Premium no se abren. No salen en el perfil infantil.",
+        color = Muted, style = MaterialTheme.typography.bodySmall
+    )
+    AceStream.list.forEach { e ->
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(e.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            OutlinedButton(
+                onClick = { AceStream.remove(e) }, shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)
+            ) { Text("Quitar") }
+        }
+    }
+    OutlinedButton(
+        onClick = { adding = true }, shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)
+    ) { Text("Añadir canal") }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Compartir mientras lo ves", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                if (Prefs.aceShare) "Activado: ayuda a que el canal vaya bien, pero también gasta subida."
+                else "Desactivado: solo descarga.",
+                color = Muted, style = MaterialTheme.typography.labelSmall
+            )
+        }
+        Switch(
+            checked = Prefs.aceShare, onCheckedChange = { Prefs.saveAceShare(it) },
+            modifier = Modifier.tvFocusRing(NfShape)
+        )
+    }
+    HorizontalDivider(color = Surface2)
 }
 
 /**

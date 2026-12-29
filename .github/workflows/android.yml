@@ -42,6 +42,8 @@ jobs:
     if: contains(github.event.head_commit.message, '[emulador]')
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      MOTOR_X86: '1'
     permissions:
       contents: read
     steps:
@@ -114,6 +116,12 @@ jobs:
 
       - name: Pruebas
         run: ./gradlew testDebugUnitTest --no-daemon
+
+      # ¿Abren los canales de serie? Desde aquí fallan los que solo se ven en España
+      - name: Canales
+        if: contains(github.event.head_commit.message, '[canales]')
+        continue-on-error: true
+        run: python3 scripts/canales.py
 
       # Imágenes de las pantallas en móvil, tableta y tele, en el registro
       - name: Capturas

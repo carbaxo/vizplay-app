@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Muchos canales de las listas M3U van por http sin cifrar, y el motor de Ace Stream
+     entrega el vídeo en http://127.0.0.1. Lo demás de la app usa direcciones https. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

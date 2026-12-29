@@ -92,3 +92,5 @@ El **progreso se indexa por título** (`movie:<tmdb>` / `series:<tmdb>:<temporad
 ## Licencias de terceros
 
 La app Android incluye [media3-ffmpeg-decoder](https://github.com/jellyfin/jellyfin-androidx-media) de Jellyfin (GPL v3), con FFmpeg, para el audio DTS, Dolby y TrueHD.
+
+También incluye, sin modificar, el motor [Outpace 1.7.0](https://github.com/outpace-stream/outpace-engine/tree/v1.7.0) (AGPL v3; su código está en ese enlace) para los canales `acestream://`. Es un programa aparte que la app pone en marcha solo mientras se ve un canal.

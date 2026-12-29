@@ -58,6 +58,7 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/red"
         android:supportsRtl="true"
         android:theme="@style/Theme.TorrentBox">
 
@@ -79,6 +80,13 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="magnet" />
+            </intent-filter>
+            <!-- Pulsar un enlace acestream:// lo guarda en «En directo» y lo abre -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="acestream" />
             </intent-filter>
             <!-- El QR para entrar en otro aparato, leído con la cámara del móvil -->
             <intent-filter>

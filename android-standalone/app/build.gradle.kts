@@ -8,6 +8,42 @@ plugins {
 // Número de build de CI (GitHub Actions) para versionar y auto-actualizar
 val ciBuild: Int = (System.getenv("GITHUB_RUN_NUMBER") ?: "").toIntOrNull() ?: 0
 
+// Motor de los canales acestream:// (ver AceStream.kt). No se guarda en el repositorio: se
+// baja de su versión publicada y se comprueba que es exactamente el fichero esperado.
+val motorVersion = "1.7.0"
+val motorAbis = buildMap {
+    put("arm64-v8a", "aarch64-linux-android" to "b61403c556a1e6a3a32b6cf8795fb7d70e7e671335d0e135d7e4c82630a9b814")
+    put("armeabi-v7a", "armv7-linux-androideabi" to "1eb410a1a0ccb23097bf2966a142bc90a5982e0d37a651ec7924ab0a56b95d6a")
+    // Solo para el emulador de las pruebas: ningún aparato nuestro lo necesita
+    if (System.getenv("MOTOR_X86") == "1")
+        put("x86_64", "x86_64-linux-android" to "ee4483570e1f9c42810ad09d4bae20d6c12c16d782e3c71321cbc22a8c0f1781")
+}
+val motorDir = layout.buildDirectory.dir("motorAce/lib")
+val motorAce = tasks.register("motorAce") {
+    inputs.property("version", motorVersion)
+    inputs.property("abis", motorAbis.toString())
+    outputs.dir(motorDir)
+    doLast {
+        val out = motorDir.get().asFile.apply { deleteRecursively(); mkdirs() }
+        for ((abi, v) in motorAbis) {
+            val (target, sha) = v
+            val name = "outpace-$motorVersion-$target"
+            val tgz = File(temporaryDir, "$name.tar.gz")
+            java.net.URI("https://github.com/outpace-stream/outpace-engine/releases/download/v$motorVersion/$name.tar.gz")
+                .toURL().openStream().use { i -> tgz.outputStream().use { i.copyTo(it) } }
+            val got = java.security.MessageDigest.getInstance("SHA-256").digest(tgz.readBytes()).joinToString("") { "%02x".format(it) }
+            if (got != sha) throw GradleException("El motor $name no es el esperado: $got")
+            project.copy {
+                from(project.tarTree(project.resources.gzip(tgz))) { include("*/outpace") }
+                eachFile { path = "liboutpace.so" }
+                includeEmptyDirs = false
+                into(File(out, abi))
+            }
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(motorAce) }
+
 android {
     namespace = "com.carbaxo.torrentbox"
     compileSdk = 35
@@ -106,7 +142,13 @@ android {
             it.maxParallelForks = 2
         }
     }
+    sourceSets["main"].jniLibs.srcDir(motorDir)
     packaging {
+        jniLibs {
+            // Android solo ejecuta el motor si está suelto en el disco, no dentro del APK
+            useLegacyPackaging = true
+            keepDebugSymbols += "**/liboutpace.so"
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
