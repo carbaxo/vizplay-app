@@ -471,3 +471,24 @@ cd android-standalone
 - Si RD aún no tiene el torrent cacheado, lo descarga primero en sus servidores:
   la app avisa del progreso y basta con volver a pulsar en un momento.
 - Uso legítimo: descarga solo contenido para el que tengas derechos.
+
+## Buscar en un catálogo externo de TV (perfiles adultos)
+
+En **En directo → Buscar en catálogo externo**, escribe o pega la URL HTTPS
+del catálogo de canales o emisiones para los que tengas autorización. La consulta
+solo obtiene el catálogo cuando pulsas el botón; busca por nombre o grupo (sin
+tildes) y permite **Ver** con el reproductor actual o **Añadir** un identificador
+Ace Stream a tus canales. La fuente se recuerda en el dispositivo tras cargarla.
+No aparece en perfiles infantiles; no se modifica su catálogo ni sus ajustes.
+
+Formatos: M3U, JSON `[{"name":"Canal","url":"acestream://<40 hex>","group":"Grupo"}]`
+o `{"channels":[...]}`, incluida una tabla JSON literal en un script HTML
+con el mismo esquema. También admite enlaces HLS HTTPS terminados en `.m3u8`.
+No ejecuta JavaScript, no incorpora índices de terceros ni elude restricciones,
+no sigue redirecciones automáticamente, limita tamaño a 2 MB y elimina enlaces
+duplicados. Un resultado de catálogo no certifica que el canal esté emitiendo.
+El funcionamiento de Ace Stream sigue dependiendo del motor incluido y de la fuente.
+
+Referencia de diseño: [acestream-search v2.7.25](https://github.com/malomehi/acestream-search/releases/tag/v2.7.25),
+GPL-3.0, extractor de catálogos con nombre y enlace. Implementación nativa propia,
+sin copiar código del proyecto ni usar sus fuentes de Internet, ni ADB.

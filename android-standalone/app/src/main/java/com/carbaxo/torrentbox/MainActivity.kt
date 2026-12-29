@@ -1537,9 +1537,11 @@ fun LiveScreen(kids: Boolean, onPlay: (Iptv.Channel) -> Unit) {
         (Iptv.list + YouTube.channels()).filter { !kids || !it.adult }
     var adding by remember { mutableStateOf(false) }
     var find by rememberSaveable { mutableStateOf("") }
+    var searchingCatalog by remember { mutableStateOf(false) }
     val shown = if (kids) all.filter { it.kids || it.imported }.ifEmpty { all }
     else Iptv.search(all, find)
-    if (adding) AddAceDialog { adding = false }
+    if (!kids && adding) AddAceDialog { adding = false }
+    if (!kids && searchingCatalog) LiveCatalogDialog(find, { searchingCatalog = false }, onPlay)
     val groups = shown.groupBy { it.group?.ifBlank { null } ?: "Canales" }
 
     Column(Modifier.fillMaxSize()) {
@@ -1567,6 +1569,10 @@ fun LiveScreen(kids: Boolean, onPlay: (Iptv.Channel) -> Unit) {
                 Button(
                     onClick = { adding = true }, shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)
                 ) { Text("Añadir canal") }
+                OutlinedButton(
+                    onClick = { searchingCatalog = true },
+                    shape = NfShape, modifier = Modifier.tvFocusRing(NfShape)
+                ) { Text("Buscar en catálogo externo") }
             }
         }
 
