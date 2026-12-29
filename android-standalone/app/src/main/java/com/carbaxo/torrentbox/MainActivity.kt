@@ -159,7 +159,7 @@ class MainActivity : AppCompatActivity() {
         AceStream.parse(text)?.let { url ->
             if (Sync.activeProfile?.kids == true) return
             AceStream.add(url, "")
-            if (i.action == Intent.ACTION_VIEW) {
+            if (i?.action == Intent.ACTION_VIEW) {
                 val name = AceStream.list.firstOrNull { it.url == url }?.name.orEmpty()
                 startActivity(playerIntent(PlayCtx(name = name)).putExtra("url", url))
             }
@@ -1659,11 +1659,11 @@ private fun AddAceDialog(onClose: () -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = link, onValueChange = { link = it; error = "" }, label = { Text("Enlace acestream://") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                    singleLine = true, modifier = Modifier.fillMaxWidth().tvLeaveField()
                 )
                 OutlinedTextField(
                     value = name, onValueChange = { name = it }, label = { Text("Nombre (opcional)") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                    singleLine = true, modifier = Modifier.fillMaxWidth().tvLeaveField()
                 )
                 if (error.isNotBlank()) Text(error, color = WarnAmber, style = MaterialTheme.typography.bodySmall)
                 Text(

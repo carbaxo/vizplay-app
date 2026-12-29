@@ -146,9 +146,9 @@ abstract class Capturas {
     protected fun tactil(n: String, abajo: Boolean) {
         espera(12000); bajando(); foto("$n-1-inicio")
         // Las pestañas: abajo en el móvil, a la izquierda en lo ancho
-        for (i in 1..4) {
-            if (abajo) toca((i + 0.5) / 5, 0.965) else toca(0.03, listOf(0.0, 0.40, 0.49, 0.57, 0.65)[i])
-            espera(if (i == 3) 5000 else 1200); foto("$n-${i + 1}-pestana")
+        for (i in 1..5) {
+            if (abajo) toca((i + 0.5) / 6, 0.965) else toca(0.03, listOf(0.0, 0.36, 0.45, 0.53, 0.61, 0.69)[i])
+            espera(if (i == 4) 5000 else 1200); foto("$n-${i + 1}-pestana")
         }
     }
 }
@@ -278,7 +278,7 @@ class CapturasTeleDescargasTest : Capturas() {
         abrir(true)
         espera(8000); bajando()
         tecla(KeyEvent.KEYCODE_DPAD_LEFT, 2)
-        tecla(KeyEvent.KEYCODE_DPAD_DOWN, 3)
+        tecla(KeyEvent.KEYCODE_DPAD_DOWN, 4)
         tecla(KeyEvent.KEYCODE_DPAD_CENTER)
         espera(3000)
         tecla(KeyEvent.KEYCODE_DPAD_RIGHT)
@@ -343,5 +343,26 @@ class CapturasMovilQrTest : Capturas() {
         Sync.email = "ejemplo@correo.com"
         QrLogin.offer(QrLogin.text(QrLogin.Target("192.168.1.20", 4000, ByteArray(32), "Tablet")))
         dialogo("movil-10-qr-confirmar") { QrConfirm() }
+    }
+}
+
+/** «En directo» con el mando: del menú a la lista, pasando por el buscador. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+class CapturasTeleDirectoTest : Capturas() {
+    @Test
+    fun recorrido() {
+        abrir(true)
+        AceStream.add("acestream://0123456789abcdef0123456789abcdef01234567", "Canal de prueba")
+        espera(6000)
+        tecla(KeyEvent.KEYCODE_DPAD_LEFT, 2)
+        tecla(KeyEvent.KEYCODE_DPAD_DOWN, 3)
+        tecla(KeyEvent.KEYCODE_DPAD_CENTER)
+        espera(1500)
+        tecla(KeyEvent.KEYCODE_DPAD_RIGHT)
+        foto("tele-15-directo")
+        tecla(KeyEvent.KEYCODE_DPAD_DOWN, 3)
+        foto("tele-16-directo-abajo")
     }
 }
