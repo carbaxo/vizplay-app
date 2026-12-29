@@ -139,7 +139,7 @@ object HlsProbe {
         val first = m.segments.firstOrNull() ?: return Result(State.BAD, note = "lista sin vídeo")
 
         fun done(seg: Got, seekable: Boolean, note: String) =
-            Result(if (cors && seg.cors) State.OK else State.NO_CORS, seekable, m.map != null, !m.ended, note + codecs + (if (seg.video.isNotBlank()) ", ${seg.video}" else ""), video = seg.video)
+            Result(if (cors && seg.cors) State.OK else State.NO_CORS, seekable, m.map != null, !m.ended, note = note + codecs + (if (seg.video.isNotBlank()) ", ${seg.video}" else ""), video = seg.video)
 
         var why = ""
         if (startSec > 0) {
