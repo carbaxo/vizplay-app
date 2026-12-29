@@ -122,15 +122,13 @@ object AceStream {
         // entrada, el `cat` acaba y el motor se para. Sin esto seguiría gastando batería.
         val script = "\"$0\" serve </dev/null & p=\$!; cat >/dev/null; kill \$p; wait \$p"
         val pb = ProcessBuilder("/system/bin/sh", "-c", script, binary(ctx).path)
-            .directory(ctx.noBackupFilesDir).redirectErrorStream(true)
+            .redirectErrorStream(true)
         pb.environment().putAll(
             mapOf(
                 "HOME" to data.path, "TMPDIR" to cache.path,
                 // Solo para esta app: nadie más de la red puede usarlo
                 "OUTPACE_BIND" to "127.0.0.1:$port", "OUTPACE_RTMP_BIND" to "127.0.0.1:0",
-                // Carpeta relativa a propósito: con la ruta entera, el motor intenta abrir también
-                // las de encima, que son de Android, y no consigue guardar nada
-                "OUTPACE_DATA_DIR" to data.name, "OUTPACE_CACHE_DIR" to cache.path,
+                "OUTPACE_DATA_DIR" to data.path, "OUTPACE_CACHE_DIR" to cache.path,
                 "OUTPACE_ACE_COMPAT" to "0",
                 // Compartir es opcional, y nunca abre puertos en el aparato
                 "OUTPACE_ENABLE_INBOUND" to "0", "OUTPACE_ENABLE_SEEDING" to if (Prefs.aceShare) "1" else "0",
@@ -142,6 +140,7 @@ object AceStream {
                 "OUTPACE_HLS_STARTUP_TIMEOUT_MS" to "75000"
             )
         )
+        pb.environment().putAll(testEnv)
         val p = pb.start()
         process = p
         val last = StringBuilder()
@@ -177,7 +176,11 @@ object AceStream {
     private fun get(path: String): Pair<Int, String> =
         http.newCall(Request.Builder().url("http://127.0.0.1:$port$path").build()).execute().use { it.code to (it.body?.string() ?: "") }
 
-    private fun path(url: String) = "/streams/ace/" + url.removePrefix(SCHEME)
+    private fun path(url: String) = "/streams/ace/" + (testId ?: url.removePrefix(SCHEME))
+
+    /** Solo para `AceTest`: recibir un canal de prueba de un emisor privado. */
+    internal var testEnv: Map<String, String> = emptyMap()
+    internal var testId: String? = null
 
     /**
      * Arranca el canal y avisa cuando ya hay vídeo: puede tardar un minuto. [onStatus] va

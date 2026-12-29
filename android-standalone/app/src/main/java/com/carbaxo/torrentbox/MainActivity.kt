@@ -61,6 +61,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 
@@ -492,7 +493,10 @@ fun AppScreen(onPlayUrl: (String, PlayCtx) -> Unit) {
                                     selected = tab == t,
                                     onClick = { tab = t },
                                     icon = { TabIcon(t) },
-                                    label = { Text(t.label, maxLines = 1, softWrap = false) },
+                                    // Con seis pestañas, a tamaño normal se cortan «Biblioteca» y «Descargas»
+                                    label = {
+                                        Text(t.label, maxLines = 1, softWrap = false, fontSize = 10.sp, letterSpacing = 0.sp)
+                                    },
                                     // Netflix marca la seccion activa en BLANCO y deja
                                     // el rojo para lo importante
                                     colors = NavigationBarItemDefaults.colors(

@@ -5,27 +5,36 @@ import androidx.media3.common.C
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.After
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 import java.net.Socket
+import java.net.URL
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-/** El motor de Ace Stream de verdad: emite un canal de prueba y se ve en el reproductor. */
+/** La máquina en la que corre el emulador: ahí emite el canal de prueba `scripts/emisor.sh`. */
+private const val HOST = "10.0.2.2"
+
+/** El motor de Ace Stream de verdad: recibe un canal de otra máquina y se ve en el reproductor. */
 @RunWith(AndroidJUnit4::class)
 class AceTest {
 
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val ctx = inst.targetContext
 
+    @After fun quitarLoDePrueba() { AceStream.testEnv = emptyMap(); AceStream.testId = null }
+
     @Test fun unCanalSeVeYLuegoElMotorSePara() {
+        // Si queda en marcha el de la otra prueba, no haría caso de los ajustes de esta
+        val free = System.currentTimeMillis() + 20_000
+        while (AceStream.running && System.currentTimeMillis() < free) Thread.sleep(500)
         val video = inst.context.assets.open("directo.ts").use { it.readBytes() }
-        val port = AceStream.start(ctx)
-        val sock = Socket("127.0.0.1", port)
+        val sock = Socket(HOST, 7801)
         val out = sock.getOutputStream()
         out.write("PUT /broadcast/prueba HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ${video.size}\r\n\r\n".toByteArray())
         // A la velocidad de un directo: 60 segundos de vídeo
@@ -40,12 +49,19 @@ class AceTest {
                 }
             }
         }
-        val id = Regex("\"content_id\":\"([0-9a-f]{40})\"").find(answer)?.groupValues?.get(1)
-        assertNotNull(answer, id)
+        assertTrue(answer, answer.contains("\"content_id\""))
+        // La ficha del canal, que en un canal público llegaría de la red
+        val con = URL("http://$HOST:7801/broadcast/prueba").openConnection().apply { setRequestProperty("Host", "127.0.0.1:7801") }
+        val card = File(ctx.noBackupFilesDir, "prueba.acelive").apply { writeBytes(con.getInputStream().use { it.readBytes() }) }
+        AceStream.testEnv = mapOf(
+            "OUTPACE_PRIVATE_PEERS" to "$HOST:8621",
+            "OUTPACE_PRIVATE_DESCRIPTORS" to "{\"prueba\":\"${card.path}\"}"
+        )
+        AceStream.testId = "local:prueba"
 
         var state = "sin reproductor"
         var ok = false
-        val intent = Intent(ctx, PlayerActivity::class.java).putExtra("url", "acestream://$id").putExtra("name", "Prueba")
+        val intent = Intent(ctx, PlayerActivity::class.java).putExtra("url", "acestream://0123456789abcdef0123456789abcdef01234567").putExtra("name", "Prueba")
         ActivityScenario.launch<PlayerActivity>(intent).use { s ->
             val end = System.currentTimeMillis() + 60_000
             while (!ok && System.currentTimeMillis() < end) {

@@ -84,7 +84,6 @@ object Iptv {
         Channel("La 2", "https://ztnr.rtve.es/ztnr/1688885.m3u8", group = "Generalista"),
         Channel("TRECE", "https://play.cdn.enetres.net/091DB7AFBD77442B9BA2F141DCC182F5021/021/playlist.m3u8", group = "Generalista"),
         Channel("Teledeporte", "https://ztnr.rtve.es/ztnr/1712295.m3u8", group = "Deportes"),
-        Channel("Real Madrid TV", "https://rmtv.akamaized.net/hls/live/2043153/rmtv-es-web/master.m3u8", group = "Deportes"),
         Channel("Esport3", "https://directes-tv-es.3catdirectes.cat/live-origin/esport3-hls/master.m3u8", group = "Deportes"),
         Channel("Canal 24h", "https://ztnr.rtve.es/ztnr/1694255.m3u8", group = "Noticias"),
         Channel("3CatInfo", "https://directes-tv-es.3catdirectes.cat/live-content/canal324-hls/master.m3u8", group = "Noticias"),
